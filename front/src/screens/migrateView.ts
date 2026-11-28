@@ -15,7 +15,7 @@ import {
   type V2Found,
 } from "../project/migrate";
 import type { Project } from "../storage/project";
-import { formatAmount, formatCount } from "../ui/format";
+import { formatCount, formatMoney } from "../ui/format";
 import { html, raw } from "../ui/html";
 import { icon } from "../ui/icons";
 import { fmt, t, type TextKey } from "../ui/texts";
@@ -260,9 +260,9 @@ export class MigrateView {
     const sums = (name: string) => {
       if (!par) return "";
       const x = totals.get(name);
-      return html`<td class="num">${x ? formatAmount(x.v2) : ""}</td>
-        <td class="num">${x ? formatAmount(x.v3) : ""}</td>
-        <td class="num ${differs(x) ? "bad-text" : "muted"}">${x ? formatAmount(x.v3 - x.v2) : ""}</td>`;
+      return html`<td class="num">${x ? formatMoney(x.v2) : ""}</td>
+        <td class="num">${x ? formatMoney(x.v3) : ""}</td>
+        <td class="num ${differs(x) ? "bad-text" : "muted"}">${x ? formatMoney(x.v3 - x.v2, { change: true }) : ""}</td>`;
     };
     const onlyV2 = [...totals.keys()].filter((k) => k && !r.files.some((f) => f.name === k));
     const filesDiffer = (par?.byFile ?? []).filter(differs).length;
@@ -315,7 +315,7 @@ export class MigrateView {
                   </div>
                   <div>
                     <div class="t">${t("migDiffSum")}</div>
-                    <div class="v">${formatAmount(par.causes.reduce((n, c) => n + Math.abs(c.amount), 0))} €</div>
+                    <div class="v">${formatMoney(par.causes.reduce((n, c) => n + Math.abs(c.amount), 0))}</div>
                   </div>
                 </div>
                 <div class="small">${t("migParityDiffBody")}</div>
@@ -344,9 +344,9 @@ export class MigrateView {
                             html`<tr>
                               <td>${d.month}</td>
                               <td>${d.cls || t("uncategorised")}</td>
-                              <td class="num">${formatAmount(d.v2)}</td>
-                              <td class="num">${formatAmount(d.v3)}</td>
-                              <td class="num bad-text">${formatAmount(d.v3 - d.v2)}</td>
+                              <td class="num">${formatMoney(d.v2)}</td>
+                              <td class="num">${formatMoney(d.v3)}</td>
+                              <td class="num bad-text">${formatMoney(d.v3 - d.v2, { change: true })}</td>
                             </tr>`,
                         )
                         .join(""),
@@ -611,7 +611,7 @@ function causesView(causes: ParityCause[]): string {
         <td class="mono small">${rules}${raw(missing)}</td>
         <td class="small">${classes}</td>
         <td class="num">${formatCount(c.rows)}</td>
-        <td class="num">${formatAmount(c.amount)}</td>
+        <td class="num">${formatMoney(c.amount)}</td>
         <td class="small muted">${c.example}</td>
       </tr>`;
     })
@@ -621,7 +621,7 @@ function causesView(causes: ParityCause[]): string {
     ? html`<div class="note small">
         ${raw(icon("info"))}
         <div>
-          ${fmt("migDupNote", { n: formatCount(dups.reduce((n, c) => n + c.rows, 0)), sum: `${formatAmount(dups.reduce((n, c) => n + c.amount, 0))} €` })}
+          ${fmt("migDupNote", { n: formatCount(dups.reduce((n, c) => n + c.rows, 0)), sum: formatMoney(dups.reduce((n, c) => n + c.amount, 0)) })}
         </div>
       </div>`
     : "";
@@ -666,9 +666,9 @@ function classTotalsView(byClass: ParityTotal[]): string {
       (r) =>
         html`<tr>
           <td class="small">${r.key}</td>
-          <td class="num">${formatAmount(r.v2)}</td>
-          <td class="num">${formatAmount(r.v3)}</td>
-          <td class="num bad-text">${formatAmount(r.v3 - r.v2)}</td>
+          <td class="num">${formatMoney(r.v2)}</td>
+          <td class="num">${formatMoney(r.v3)}</td>
+          <td class="num bad-text">${formatMoney(r.v3 - r.v2, { change: true })}</td>
         </tr>`,
     )
     .join("");

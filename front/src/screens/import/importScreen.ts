@@ -25,7 +25,7 @@ import { categoryOptions } from "../../ui/reserved";
 import { RESERVED_PATHS } from "../../engine/reserved";
 import { listOrMigration } from "../../project/categories";
 import { dupSection, invalidSection, lateSection, orphanSection, ownerSection } from "./checks";
-import { formatAmount, formatCount, formatDate } from "../../ui/format";
+import { formatCount, formatDate, formatInput, formatMoney } from "../../ui/format";
 import { CLASSES, CLASS_LABEL, classification } from "../../ui/classification";
 import { html, raw } from "../../ui/html";
 import { rowCutWarning } from "../../ui/rowCut";
@@ -35,6 +35,7 @@ import { stepper, STEP_LABEL, type ShellContext } from "../../ui/shell";
 import { fmt, plural, t, type TextKey } from "../../ui/texts";
 import { refocusShowMore, showMoreFoot } from "../../ui/showMore";
 import { showToast } from "../../ui/toast";
+import { keepTableRoles } from "../../ui/tableRoles";
 import { countOpenFiles, fileProblemText, ProfileEditor, type Role } from "./profileEditor";
 
 const ACCEPT = ".csv,.txt,.tsv,.xlsx,.xls,.xlsm";
@@ -157,6 +158,7 @@ export class ImportScreen {
       </div>
       ${raw(stepper(ctx))}${raw(body)}`;
     this.showFiles();
+    keepTableRoles(this.root);
     this.focusRuleOpener(ctx.step);
   }
 
@@ -219,25 +221,20 @@ export class ImportScreen {
     const ready = st.readyFiles();
     const imported = this.project.getSourceFiles();
     const profiles = new Map(this.project.getProfiles().map((p) => [p.id, p.name]));
-    const { unreadable, noProfile } = countOpenFiles(open);
+    const { unreadable, readError, noProfile } = countOpenFiles(open);
     const todo =
       open.length > 0
         ? html`<div class="note warn todo">
             ${raw(icon("alert"))}
             <div>
               <b>${plural(open.length, "openTasksOne", "openTasks")}</b>
-              ${raw(noProfile ? html`<div class="small">${fmt("filesTodo", { n: noProfile })}</div>` : "")}
+              ${raw(noProfile ? html`<div class="small">${plural(noProfile, "filesTodoOne", "filesTodo")}</div>` : "")}
+              ${raw(readError ? html`<div class="small">${plural(readError, "filesReadErrorOne", "filesReadError")}</div>` : "")}
               ${raw(unreadable ? html`<div class="small">${plural(unreadable, "filesUnreadableOne", "filesUnreadable")}</div>` : "")}
             </div>
           </div>`
         : st.empty
-          ? html`<section class="infobox">
-              ${raw(icon("import"))}
-              <div>
-                <b>${t("filesIntroTitle")}</b>
-                <div class="muted small">${t("filesIntroBody")}</div>
-              </div>
-            </section>`
+          ? ""
           : html`<div class="note ok todo">
               ${raw(icon("check"))}
               <div>
@@ -337,7 +334,7 @@ export class ImportScreen {
                   </tbody>
                 </table>
               </div>
-              ${raw(st.empty ? "" : html`<div class="actions card-foot"><span class="small muted">${fmt("filesReadyFoot", { f: ready.length, n: formatCount(nRows) })}</span></div>`)}
+              ${raw(st.empty ? "" : html`<div class="actions card-foot"><span class="small muted">${plural(ready.length, "filesReadyFootOne", "filesReadyFoot", { rows: formatCount(nRows) })}</span></div>`)}
               ${raw(
                 imported.length > RECENT_FILES
                   ? html`<div class="actions card-foot" data-fmore ${raw(fq ? "hidden" : "")}>
@@ -354,7 +351,7 @@ export class ImportScreen {
         ${raw(icon("import"))}
         <div>
           <b>${t("dropTitle")}</b>
-          <div class="muted small">${t("dropBody")}</div>
+          <div class="muted small">${t(st.empty ? "filesIntroBody" : "dropBody")}</div>
         </div>
         <button type="button" class="primary" data-imp="choose">${t("chooseFiles")}</button>
       </section>
@@ -513,41 +510,46 @@ export class ImportScreen {
     // files not read yet (no file profile, or an error): their rows are not on this list yet
     const unread = this.ctx!.counts.files;
     const filesLink = html`<a href="#/import/files">${t(STEP_LABEL.files)}</a>`;
-    const unreadNote = html`<div class="note warn todo">
-      ${raw(icon("alert"))}
-      <div>
-        <b>${plural(unread, "filesUnreadOne", "filesUnread")}</b>
-        <div class="small">${raw(fmt(unread === 1 ? "filesUnreadBodyOne" : "filesUnreadBody", { link: filesLink }))}</div>
-      </div>
-    </div>`;
+    const unreadBody = raw(fmt(unread === 1 ? "filesUnreadBodyOne" : "filesUnreadBody", { link: filesLink }));
+    // one status callout per step: the groups to do, with the unread files as its second line
     const todo =
-      (unread > 0 ? unreadNote : "") +
-      (groups.length > 0
+      groups.length > 0
         ? html`<div class="note warn todo">
             ${raw(icon("alert"))}
             <div>
               <b>${plural(groups.length, "openTasksOne", "openTasks")}</b>
               <div class="small">${fmt("classifyTodo", { r: rows, g: groups.length })}</div>
+              ${raw(unread > 0 ? html`<div class="small">${plural(unread, "filesUnreadOne", "filesUnread")}. ${unreadBody}</div>` : "")}
             </div>
           </div>`
         : unread > 0
-          ? ""
-          : html`<div class="note ok todo">
-              ${raw(icon("check"))}
+          ? html`<div class="note warn todo">
+              ${raw(icon("alert"))}
               <div>
-                <b>${t("classifyDone")}</b>
-                <div class="small">${t("classifyDoneBody")}</div>
+                <b>${plural(unread, "filesUnreadOne", "filesUnread")}</b>
+                <div class="small">${unreadBody}</div>
               </div>
-            </div>`);
-    const info = html`<section class="infobox">
-      ${raw(icon("rule"))}
-      <div>
-        <b>${t("classifyInfoTitle")}</b>
-        <div class="muted small">
-          ${raw(fmt("classifyInfoBody", { link: html`<a href="#/settings/rules">${t("settingsLinkWord")}</a>` }))}
-        </div>
-      </div>
-    </section>`;
+            </div>`
+          : this.flow.staging.stagedRows().length === 0
+            ? html`<div class="note todo">
+                ${raw(icon("info"))}
+                <div>
+                  <b>${t("classifyNothing")}</b>
+                  <div class="small">${raw(fmt("classifyNothingBody", { link: filesLink }))}</div>
+                </div>
+              </div>`
+            : html`<div class="note ok todo">
+                ${raw(icon("check"))}
+                <div>
+                  <b>${t("classifyDone")}</b>
+                  <div class="small">${t("classifyDoneBody")}</div>
+                </div>
+              </div>`;
+    // the explainer is a disclosure, as Reserved names in Settings: the status callout leads
+    const info = html`<details class="explain">
+      <summary>${t("classifyInfoTitle")}</summary>
+      <p class="small muted">${raw(fmt("classifyInfoBody", { link: html`<a href="#/settings/rules">${t("settingsLinkWord")}</a>` }))}</p>
+    </details>`;
     const { shown, matching } = visibleGroups(groups, this.groupQuery, this.groupLimit);
     const body = shown
       .map(
@@ -613,7 +615,7 @@ export class ImportScreen {
       <td class="muted">${g.info}</td>
       <td>${g.account}</td>
       <td class="num">${formatCount(g.rows.length)}</td>
-      <td class="num">${formatAmount(g.total)} €</td>
+      <td class="num">${formatMoney(g.total)}</td>
       <td>${formatDate(g.first)}</td>`;
   }
 
@@ -768,13 +770,13 @@ export class ImportScreen {
     if (review.failedFixes.length)
       tasks.push(
         html`<li>
-          ${raw(fmt("taskOrphans", { link: html`<a href="#orphans">${fmt("nFixes", { n: review.failedFixes.length })}</a>` }))}
+          ${raw(fmt("taskOrphans", { link: html`<a href="#orphans">${plural(review.failedFixes.length, "nFixesOne", "nFixes")}</a>` }))}
         </li>`,
       );
     if (review.duplicateGroups.length)
       tasks.push(
         html`<li>
-          ${raw(fmt("taskDuplicates", { link: html`<a href="#dups">${fmt("nGroups", { n: review.duplicateGroups.length })}</a>` }))}
+          ${raw(fmt("taskDuplicates", { link: html`<a href="#dups">${plural(review.duplicateGroups.length, "nGroupsOne", "nGroups")}</a>` }))}
         </li>`,
       );
     if (review.invalid.length)
@@ -812,10 +814,9 @@ export class ImportScreen {
             <div class="small">${t("fixesNothingBody")}</div>
           </div>
         </div>`;
-    const info = html`<section class="infobox">
-      ${raw(icon("review"))}
+    const info = html`<details class="explain">
+      <summary>${t("checksInfoTitle")}</summary>
       <div>
-        <b>${t("checksInfoTitle")}</b>
         <ul class="muted small checks-list">
           <li><b>${t("dupTitle")}:</b> ${t("checksDup")}</li>
           <li>
@@ -828,7 +829,7 @@ export class ImportScreen {
         </ul>
         <div class="muted small">${t("checksApprove")}</div>
       </div>
-    </section>`;
+    </details>`;
 
     const sections = [
       ownerSection(this.project, this.flow.staging),
@@ -944,7 +945,7 @@ export class ImportScreen {
     const amount = rs[0]!.amountOriginal;
     const label = (x: { class: string; category: string; subCategory: string }) => classification(x.class, x.category, x.subCategory);
     const cls = fix?.parts
-      ? rs.map((x) => html`<div>${raw(label(x))} <span class="muted small">${formatAmount(x.amount)} €</span></div>`).join("")
+      ? rs.map((x) => html`<div>${raw(label(x))} <span class="muted small">${formatMoney(x.amount)}</span></div>`).join("")
       : label(r);
     let source: string;
     let acts: string;
@@ -973,7 +974,7 @@ export class ImportScreen {
         <td>${r.description}</td>
         <td class="muted">${r.info}</td>
         <td>${r.account}</td>
-        <td class="num">${formatAmount(amount)} €</td>
+        <td class="num">${formatMoney(amount)}</td>
         <td>${raw(cls)}</td>
         <td>${raw(source)}</td>
         <td class="num row-actions">${raw(acts)}</td>
@@ -987,7 +988,7 @@ export class ImportScreen {
       <div class="field">
         ${t("rowLabel")}
         <div class="small muted ex-what">
-          ${formatDate(r.date)} · ${r.description} · ${formatAmount(r.amountOriginal)} €<br />${fmt("byRule", { what: [r.class, r.category, r.subCategory].filter(Boolean).join(" › ") || t("uncategorised") })}
+          ${formatDate(r.date)} · ${r.description} · ${formatMoney(r.amountOriginal)}<br />${fmt("byRule", { what: [r.class, r.category, r.subCategory].filter(Boolean).join(" › ") || t("uncategorised") })}
         </div>
       </div>
       <label class="field"
@@ -1024,7 +1025,7 @@ export class ImportScreen {
                 class="num"
                 data-partf="amount"
                 data-i="${i}"
-                value="${formatAmount(p.amount)}"
+                value="${formatInput(p.amount, 2)}"
                 inputmode="decimal"
                 aria-label="${t("colAmount")}"
             /></label>
@@ -1060,13 +1061,13 @@ export class ImportScreen {
       .join("");
     const ok = Math.abs(left) < 0.005;
     return html`<div class="split-head">
-        <b>${t("splitTitle")}</b><span class="small muted">${formatDate(r.date)} · ${r.description} · ${formatAmount(total)} €</span>
+        <b>${t("splitTitle")}</b><span class="small muted">${formatDate(r.date)} · ${r.description} · ${formatMoney(total)}</span>
       </div>
       ${raw(parts)}
       <div class="split-foot">
         <button type="button" class="sm ghost" data-imp="partAdd">${raw(icon("plus"))}${t("addPart")}</button>
         <span class="pill ${ok ? "ok" : "warn"}"
-          >${raw(icon(ok ? "check" : "alert"))}${fmt("partsTotal", { s: formatAmount(sum), l: formatAmount(left) })}</span
+          >${raw(icon(ok ? "check" : "alert"))}${fmt("partsTotal", { s: formatMoney(sum), l: formatMoney(left) })}</span
         ><span class="grow"></span> <button type="button" class="sm ghost" data-imp="fixCancel">${t("cancel")}</button
         ><button type="button" class="sm primary" data-imp="splitSave" data-tx="${r.txId}" ${raw(ok ? "" : "disabled")}>
           ${t("saveSplit")}
@@ -1095,7 +1096,7 @@ export class ImportScreen {
     showToast(
       fmt("toastTitle", { n: formatCount(r.rows) }),
       [
-        fmt("toastFiles", { n: r.files }),
+        plural(r.files, "toastFilesOne", "toastFiles"),
         r.fixes ? fmt("toastFixes", { n: r.fixes }) : "",
         r.late ? fmt("toastLate", { n: r.late }) : "",
         r.duplicatesLeftOut ? fmt("toastDups", { n: r.duplicatesLeftOut }) : "",
@@ -1387,7 +1388,7 @@ export class ImportScreen {
     box.innerHTML = ed.previewCard(p.getSettings().defaultOwner);
     const problem = ed.problem();
     const pr = this.root.querySelector("[data-problem]");
-    if (pr) pr.textContent = problem;
+    if (pr) pr.textContent = ed.saveNote();
     const save = this.root.querySelector<HTMLButtonElement>('[data-imp="saveProfile"]');
     if (save) save.disabled = problem !== "";
   }

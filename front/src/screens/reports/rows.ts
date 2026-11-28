@@ -25,13 +25,14 @@ import { listOrMigration } from "../../project/categories";
 import { dateField, parseDateField } from "../../ui/dateField";
 import { ask } from "../../ui/dialog";
 import { downloadFile } from "../../storage/projectFile";
-import { formatAmount, formatCount, formatDate } from "../../ui/format";
+import { formatCount, formatDate, formatInput, formatMoney, formatPercent } from "../../ui/format";
 import { CLASSES, CLASS_LABEL, classification } from "../../ui/classification";
 import { html, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon } from "../../ui/icons";
 import { PeriodPicker } from "../../ui/periodPicker";
 import { refocusShowMore, showMoreFoot } from "../../ui/showMore";
+import { keepTableRoles } from "../../ui/tableRoles";
 import { fmt, t } from "../../ui/texts";
 import { bindFilterBar, reportBar } from "./common";
 
@@ -244,7 +245,7 @@ export class RowsScreen {
         const fixed = fixOf(r, fixesByTx.get(r.txId) ?? []) !== undefined;
         const cls = classification(r.class, r.category, r.subCategory);
         const owner = r.split
-          ? html`${r.owner} ${Math.round(r.share * 100)} % <span class="pill accent">${t("sharedPill")}</span>`
+          ? html`${r.owner} ${formatPercent(r.share)} <span class="pill accent">${t("sharedPill")}</span>`
           : html`${r.owner}`;
         const acts =
           r.rowType === "Actual"
@@ -266,7 +267,7 @@ export class RowsScreen {
               <td colspan="7">
                 <div class="grid g-2">
                   <div>
-                    <h3>${r.description} · ${formatAmount(r.amount)} €</h3>
+                    <h3>${r.description} · ${formatMoney(r.amount)}</h3>
                     <p class="small muted">
                       ${formatDate(r.date)} · ${r.account} · ${t("sourceFileLabel")} <span class="mono">${r.sourceFile}</span>
                     </p>
@@ -300,12 +301,12 @@ export class RowsScreen {
           html`<tr class="${r.rowType === "Target" ? "target-row" : ""} ${open ? "open" : ""}" data-open="${r.rowId}">
             <td class="num r-date">${formatDate(r.date)}</td>
             <td class="r-desc">${r.description}${raw(r.info ? html`<div class="small muted">${r.info}</div>` : "")}</td>
-            <td class="r-account">${r.account}</td>
+            <td class="r-account" title="${r.account}">${r.account}</td>
             <td class="r-class">
               ${raw(cls)}${raw(fixed ? html` <span class="pill warn" title="${t("fixedTitle")}">${t("fixedPill")}</span>` : "")}
             </td>
             <td class="r-owner">${raw(owner)}</td>
-            <td class="num r-amount ${r.amount < 0 ? "down" : "up"}">${formatAmount(r.amount)} €</td>
+            <td class="num r-amount ${r.amount < 0 ? "down" : "up"}">${formatMoney(r.amount)}</td>
             <td class="row-actions">${raw(acts)}</td>
           </tr>` +
           editor +
@@ -326,7 +327,7 @@ export class RowsScreen {
         ${raw(chips.join(""))}${raw(chips.length ? html`<button type="button" class="sm ghost" data-rowact="clear">${t("clearFilters")}</button>` : "")}
         <span class="grow"></span
         ><span class="small muted"
-          >${raw(fmt("rowsCountTotal", { n: formatCount(rows.length), sum: html`<b class="num">${formatAmount(total)} €</b>` }))}</span
+          >${raw(fmt("rowsCountTotal", { n: formatCount(rows.length), sum: html`<b class="num">${formatMoney(total)}</b>` }))}</span
         >
       </div>
       <section class="card flush">
@@ -356,6 +357,7 @@ export class RowsScreen {
         ${raw(showMoreFoot(Math.min(this.limit, rows.length), rows.length, "showingRows", ["rowact", "more"]))}
       </section>`;
     this.picker.mount(this.root.querySelector<HTMLElement>("[data-period]"));
+    keepTableRoles(this.root);
   }
 
   /** Ends a click-through, keeping the period the picker shows, so the dates do not jump. */
@@ -443,7 +445,7 @@ export class RowsScreen {
     const p = this.session.state.project;
     const r = p?.getLedger().find((x) => x.rowId === this.fixRow);
     if (!p || !r) return;
-    const what = `${formatDate(r.date)} · ${r.description} · ${formatAmount(r.amountOriginal)} €`;
+    const what = `${formatDate(r.date)} · ${r.description} · ${formatMoney(r.amountOriginal)}`;
     if (!(await ask(fmt("confirmDeleteTx", { what }), { ok: t("deleteTx"), danger: true }))) return;
     let ok = true;
     this.session.change((proj) => {
@@ -497,7 +499,7 @@ export class RowsScreen {
     const was = [
       formatDate(orig.date),
       orig.description,
-      `${formatAmount(orig.amount ?? 0)} €`,
+      formatMoney(orig.amount ?? 0),
       [orig.class, orig.category, orig.subCategory].filter(Boolean).join(" › ") || t("uncategorised"),
     ].join(" · ");
     return wrap(
@@ -506,7 +508,7 @@ export class RowsScreen {
         <div class="fix-fields">
           ${raw(field(t("colDate"), dateField(r.date, html`data-fixv="date" aria-label="${t("colDate")}"`)))}
           ${raw(field(t("colDescription"), text("description", r.description)))} ${raw(field(t("colInfo"), text("info", r.info)))}
-          ${raw(r.split ? "" : field(t("colAmount"), html`<input class="num-input" data-fixv="amount" inputmode="decimal" value="${String(r.amount).replace(".", ",")}" />`))}
+          ${raw(r.split ? "" : field(t("colAmount"), html`<input class="num-input" data-fixv="amount" inputmode="decimal" value="${formatInput(r.amount, 2)}" />`))}
           ${raw(
             field(
               t("fieldClass"),

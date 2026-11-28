@@ -158,7 +158,7 @@ export class ProjectScreen {
       <div class="file-head">
         <div class="brand-mark big">${raw(icon("project"))}</div>
         <div class="grow">
-          <h3>${name}</h3>
+          <h2 class="h3">${name}</h2>
           <span class="small"><span class="dot ${s.dirty ? "warn" : "ok"}"></span>${state}</span>
         </div>
         ${raw(info)}
@@ -322,7 +322,7 @@ export class ProjectScreen {
       : "";
     return html`<section class="card">
       <div class="card-head">
-        <h3>${t("lockTitle")}</h3>
+        <h2 class="h3">${t("lockTitle")}</h2>
         <span class="pill">${raw(icon("lock"))}${locked ? fmt("lockedThroughPill", { m: mmyyyy(locked) }) : t("nothingLockedPill")}</span>
       </div>
       <p class="small muted">${t("lockBodyNew")}</p>
@@ -357,7 +357,7 @@ export class ProjectScreen {
       </div>`;
     }
     return html`<section class="card">
-      <div class="card-head"><h3>${t("refreshTitleNew")}</h3></div>
+      <div class="card-head"><h2 class="h3">${t("refreshTitleNew")}</h2></div>
       <p class="small muted">${t("refreshBodyNew")}</p>
       <div class="actions">
         <div data-refresh-picker></div>

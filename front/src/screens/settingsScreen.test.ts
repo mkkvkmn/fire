@@ -485,7 +485,7 @@ describe("Luokat", () => {
     vi.mocked(askText).mockResolvedValueOnce("   ");
     const node = JSON.stringify({ class: "menot", category: "alpha", subCategory: "" });
     (screen as unknown as { categoryAction(act: string, b: unknown): void }).categoryAction("catRename", { dataset: { node } });
-    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith("The name is missing.", "", undefined, 8000, "warn"));
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith("The name is missing.", "", undefined, "warn"));
     expect(session.change).not.toHaveBeenCalled();
     expect(p.getRules()[0]?.category).toBe("alpha");
     setLang("fi");

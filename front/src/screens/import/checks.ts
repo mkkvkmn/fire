@@ -4,7 +4,7 @@ import type { Fix, SourceRow } from "../../engine/types";
 import type { Staging } from "../../project/staging";
 import { accountsWithoutOwner, members } from "../../project/service";
 import type { Project } from "../../storage/project";
-import { formatAmount, formatDate } from "../../ui/format";
+import { formatMoney, formatDate } from "../../ui/format";
 import { html, raw } from "../../ui/html";
 import { icon } from "../../ui/icons";
 import { fmt, plural, t, type TextKey } from "../../ui/texts";
@@ -40,7 +40,7 @@ export function task(
 export function rowLine(project: Project, r: SourceRow): string {
   const cols = profileFor(project, r.sourceFile)?.columns;
   const date = r.fields.date !== null ? formatDate(r.fields.date) : (cols ? r.columns[cols.date] : "") || "∅";
-  const amount = r.fields.amount !== null ? `${formatAmount(r.fields.amount)} €` : (cols ? r.columns[cols.amount] : "") || "∅";
+  const amount = r.fields.amount !== null ? formatMoney(r.fields.amount) : (cols ? r.columns[cols.amount] : "") || "∅";
   return html`<div class="small">${date} · ${r.fields.description} · ${amount} <span class="muted mono">${r.sourceFile}</span></div>`;
 }
 

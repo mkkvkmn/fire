@@ -1,7 +1,7 @@
 // Renders a ledger diff: totals, a per-month summary and the first changed rows.
 import type { LedgerDiff } from "../engine/diff";
 import type { LedgerRow } from "../engine/types";
-import { formatAmount, formatCount, formatDate } from "./format";
+import { formatCount, formatDate, formatMoney } from "./format";
 import { html, raw } from "./html";
 import { fmt, t, type TextKey } from "./texts";
 
@@ -21,7 +21,7 @@ export function renderDiff(d: LedgerDiff): string {
           <td class="num">${formatCount(m.added)}</td>
           <td class="num">${formatCount(m.removed)}</td>
           <td class="num">${formatCount(m.changed)}</td>
-          <td class="num">${formatAmount(m.amountDelta)}</td>
+          <td class="num">${formatMoney(m.amountDelta, { change: true })}</td>
         </tr>`,
     )
     .join("");
@@ -38,13 +38,13 @@ export function renderDiff(d: LedgerDiff): string {
       const parts: string[] = [];
       if (c.fields.some((f) => f === "class" || f === "category" || f === "subCategory"))
         parts.push(`${label(c.before)} → ${label(c.after)}`);
-      if (c.fields.includes("amount")) parts.push(`${formatAmount(c.before.amount)} → ${formatAmount(c.after.amount)}`);
+      if (c.fields.includes("amount")) parts.push(`${formatMoney(c.before.amount)} → ${formatMoney(c.after.amount)}`);
       if (c.fields.includes("date")) parts.push(`${formatDate(c.before.date)} → ${formatDate(c.after.date)}`);
       if (c.fields.includes("owner")) parts.push(`${c.before.owner} → ${c.after.owner}`);
       return line("diffChanged", c.after, html`${parts.join(", ")}`);
     }),
-    ...d.added.map((r) => line("diffAdded", r, html`${formatAmount(r.amount)}, ${label(r)}`)),
-    ...d.removed.map((r) => line("diffRemoved", r, html`${formatAmount(r.amount)}, ${label(r)}`)),
+    ...d.added.map((r) => line("diffAdded", r, html`${formatMoney(r.amount)}, ${label(r)}`)),
+    ...d.removed.map((r) => line("diffRemoved", r, html`${formatMoney(r.amount)}, ${label(r)}`)),
   ];
   return html`
     <p>${fmt("diffTotals", { a: d.added.length, r: d.removed.length, c: d.changed.length })}</p>

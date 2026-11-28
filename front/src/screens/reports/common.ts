@@ -2,25 +2,17 @@
 import type { Model } from "../../analytics/measures";
 import type { Period, Preset } from "../../analytics/period";
 import type { Drill, ReportState } from "../../app/reportState";
+import { formatMoney, formatPercent } from "../../ui/format";
 import { html, raw } from "../../ui/html";
-import { locale, t } from "../../ui/texts";
+import { t } from "../../ui/texts";
 
-export function eur(v: number | null): string {
-  return v === null ? "" : new Intl.NumberFormat(locale(), { maximumFractionDigits: 0 }).format(Math.round(v) || 0);
+/** Whole euros as the reports show them; empty for no value. */
+export function eur(v: number | null, change = false): string {
+  return v === null ? "" : formatMoney(v, { digits: 0, change });
 }
 
-export function thousands(v: number | null): string {
-  return v === null ? "" : new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v / 1000);
-}
-
-export function pct(v: number | null, digits = 0): string {
-  return v === null
-    ? ""
-    : new Intl.NumberFormat(locale(), { style: "percent", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
-}
-
-export function years(v: number | null): string {
-  return v === null ? "" : new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(v);
+export function pct(v: number | null, digits = 0, change = false): string {
+  return v === null ? "" : formatPercent(v, { digits, change });
 }
 
 /** Month label: `2024/KK01` in Finnish, `2024/M01` in English. */

@@ -1,7 +1,7 @@
 // The file profile editor's column roles and date examples (no DOM).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Project } from "../../storage/project";
-import { fmt, plural, setLang } from "../../ui/texts";
+import { fmt, plural, setLang, t } from "../../ui/texts";
 import { MAX_FILE_BYTES } from "../../engine/limits";
 import { countOpenFiles, dateExample, fileProblemText, ProfileEditor } from "./profileEditor";
 
@@ -159,9 +159,47 @@ describe("profile editor", () => {
     expect(ed.problem()).toBe(fileProblemText(big));
   });
 
+  it("shows why a file cannot be read once: in the mapping card, not again in the preview card", () => {
+    const big = new Uint8Array(MAX_FILE_BYTES + 1);
+    const ed = new ProfileEditor(project, "big.csv", big, "");
+    const page = ed.render("a", "");
+    expect(page.split(fileProblemText(big)).length - 1).toBe(1);
+    expect(ed.previewCard("a")).not.toContain(fileProblemText(big));
+    expect(ed.previewCard("a")).toContain(t("previewNotRead"));
+  });
+
   it("counts too large and empty files apart from files that only need a profile", () => {
     const big = new Uint8Array(MAX_FILE_BYTES + 1);
-    expect(countOpenFiles([{ bytes: big }, { bytes: new Uint8Array(0) }, { bytes: FILE }])).toEqual({ unreadable: 2, noProfile: 1 });
+    const open = [
+      { bytes: big, profileId: "" },
+      { bytes: new Uint8Array(0), profileId: "p1" },
+      { bytes: FILE, profileId: "" },
+    ];
+    expect(countOpenFiles(open)).toEqual({ unreadable: 2, readError: 0, noProfile: 1 });
+  });
+
+  it("counts a file whose profile does not read it as a read error, not as one with no profile", () => {
+    expect(countOpenFiles([{ bytes: FILE, profileId: "p1" }])).toEqual({ unreadable: 0, readError: 1, noProfile: 0 });
+  });
+
+  it("has one and many forms for every count of files, in both languages", () => {
+    for (const lang of ["en", "fi"] as const) {
+      setLang(lang);
+      for (const [one, many] of [
+        ["filesTodoOne", "filesTodo"],
+        ["filesReadErrorOne", "filesReadError"],
+        ["filesReadyFootOne", "filesReadyFoot"],
+        ["toastFilesOne", "toastFiles"],
+        ["nFilesOne", "nFiles"],
+      ] as const) {
+        expect(plural(1, one, many, { rows: 3 })).not.toMatch(/\(s\)|\{/);
+        expect(plural(2, one, many, { rows: 3 })).not.toMatch(/\(s\)|\{/);
+      }
+    }
+    setLang("en");
+    expect(plural(1, "filesTodoOne", "filesTodo")).toMatch(/^1 file has/);
+    expect(plural(2, "filesTodoOne", "filesTodo")).toMatch(/^2 files have/);
+    setLang("fi");
   });
 
   it("shows a size above the limit for a file just over it", () => {

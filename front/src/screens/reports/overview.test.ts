@@ -1,6 +1,6 @@
 // Tests the change badge of the Dashboard: the debt change reads in the direction a reader expects.
 import { describe, expect, it } from "vitest";
-import { debtChange, debtDelta, deltaHtml } from "./overview";
+import { debtChange, debtDelta, deltaHtml, pctChange, SMALL_BASE } from "./overview";
 import { setLang } from "../../ui/texts";
 
 setLang("en");
@@ -74,5 +74,21 @@ describe("debt change in the Wealth table", () => {
     expect(debtChange(-100, -100).good).toBe(true);
     expect(debtDelta(-100, -100)).toContain("0.0%");
     expect(debtDelta(-100, -100)).toContain("delta up");
+  });
+});
+
+describe("percentage of a change", () => {
+  it("shows no percentage when the earlier value is under SMALL_BASE (1 €)", () => {
+    expect(SMALL_BASE).toBe(1);
+    // a debt of 0.10 € that became 12 500 € would read +12 499 900.0%
+    expect(debtChange(-12_500, -0.1).pct).toBe("");
+    expect(debtDelta(-12_500, -0.1)).toBe("");
+    expect(pctChange(500, 0.99)).toBe("");
+    expect(pctChange(500, 0)).toBe("");
+  });
+
+  it("shows the percentage from an earlier value of 1 € up", () => {
+    expect(pctChange(2, 1)).toBe("+100.0%");
+    expect(pctChange(-90, -100)).toBe("+10.0%");
   });
 });

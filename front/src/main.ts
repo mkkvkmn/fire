@@ -10,7 +10,7 @@ import { RowsScreen } from "./screens/reports/rows";
 import { OverviewScreen } from "./screens/reports/overview";
 import { SettingsScreen } from "./screens/settingsScreen";
 import { WelcomeScreen } from "./screens/welcome";
-import { drawsCharts, installChartTooltips, PHONE_QUERY } from "./ui/charts";
+import { installChartTooltips, PHONE_QUERY, redrawOnPhoneChange } from "./ui/charts";
 import { html } from "./ui/html";
 import { sampleBanner, sidebar, type Route } from "./ui/shell";
 import { getLang, setLang, t, type Lang } from "./ui/texts";
@@ -62,7 +62,7 @@ let crashShown = false;
 function crashed(): void {
   if (crashShown) return;
   crashShown = true;
-  showToast(t("crashTitle"), t("crashBody"), undefined, 30000, "warn");
+  showToast(t("crashTitle"), t("crashBody"), undefined, "warn");
   setTimeout(() => (crashShown = false), 30000);
 }
 // Only events that carry a thrown value: browser notices such as the ResizeObserver loop note have none.
@@ -114,8 +114,7 @@ installChartTooltips(app);
 /** Saves the project file. Added files that are not imported yet are not part of it: say so. */
 function save(): void {
   void session.save().then(() => {
-    if (!flow.staging.empty)
-      showToast(t("stateStaged"), t("stagedSaveBody"), { href: "#/import/fixes", label: t("importRows") }, 12000, "warn");
+    if (!flow.staging.empty) showToast(t("stateStaged"), t("stagedSaveBody"), { href: "#/import/fixes", label: t("importRows") }, "warn");
   });
 }
 
@@ -223,7 +222,7 @@ window.addEventListener("hashchange", () => {
 });
 // the charts are drawn for the page width: draw them again when it crosses the phone limit (rotating a phone). Only the Dashboard: other screens hold typed input.
 window.matchMedia(PHONE_QUERY).addEventListener("change", () => {
-  if (drawsCharts(parseHash().route)) overview.render();
+  if (redrawOnPhoneChange(parseHash().route, document.activeElement)) overview.render();
 });
 reports.subscribe(() => render());
 flow.subscribe(() => render());
@@ -234,7 +233,7 @@ let riskShown = false;
 session.subscribe((s) => {
   if (s.storageAtRisk && !riskShown) {
     riskShown = true;
-    showToast(t("storageAtRiskTitle"), t("storageAtRiskBody"), undefined, 15000, "warn");
+    showToast(t("storageAtRiskTitle"), t("storageAtRiskBody"), undefined, "warn");
   }
   if (s.project !== lastProject) {
     lastProject = s.project;
@@ -244,13 +243,7 @@ session.subscribe((s) => {
     if (!restoring) reports.resetProject();
     // a project from before the category list: its migration step waits on Asetukset > Luokat
     if (s.project && s.project.getSettings().categories === null)
-      showToast(
-        t("catMigrateTitle"),
-        t("catMigrateToastBody"),
-        { href: "#/settings/categories", label: t("catMigrateLink") },
-        15000,
-        "warn",
-      );
+      showToast(t("catMigrateTitle"), t("catMigrateToastBody"), { href: "#/settings/categories", label: t("catMigrateLink") }, "warn");
     // A guided sample project whose staged files were lost in a reload: stage them again.
     const files = session.guidedFiles();
     if (files.length > 0 && s.project) {

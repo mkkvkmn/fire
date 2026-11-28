@@ -1,7 +1,7 @@
 // Chart layout: stacked bars share a slot and scale by their total; value labels show only when
 // every label fits.
 import { describe, expect, it } from "vitest";
-import { chartWidth, drawsCharts, PHONE_QUERY, renderChart } from "./charts";
+import { chartWidth, drawsCharts, PHONE_QUERY, redrawOnPhoneChange, renderChart } from "./charts";
 
 const labels = (svg: string) => [...svg.matchAll(/<text class="lbl"[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
 
@@ -47,5 +47,14 @@ describe("charts", () => {
   it("redraws only the Dashboard when the phone query flips", () => {
     expect(drawsCharts("overview")).toBe(true);
     for (const route of ["rows", "import", "settings", "project", "welcome"]) expect(drawsCharts(route)).toBe(false);
+  });
+
+  it("does not redraw the Dashboard while a FiRe input is typed in, so the typed value stays", () => {
+    const fireInput = { matches: (sel: string): boolean => sel === "[data-fire]" };
+    const otherField = { matches: () => false };
+    expect(redrawOnPhoneChange("overview", fireInput)).toBe(false);
+    expect(redrawOnPhoneChange("overview", otherField)).toBe(true);
+    expect(redrawOnPhoneChange("overview", null)).toBe(true);
+    expect(redrawOnPhoneChange("settings", null)).toBe(false);
   });
 });

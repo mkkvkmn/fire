@@ -2,8 +2,9 @@
 // and lines, a grid with y-axis labels, an optional second scale on the right for one line, and a
 // vertical marker. Every mark has a hover tooltip and may carry a click-through; every chart has a
 // legend (two or more series) and a table view.
+import { formatNumber } from "./format";
 import { html, raw } from "./html";
-import { locale, t } from "./texts";
+import { t } from "./texts";
 
 export type SeriesRole = "tulot" | "menot" | "net" | "inv" | "sij" | "vrt" | "kassa" | "osingot" | "target" | "forecast";
 
@@ -64,6 +65,15 @@ export function drawsCharts(route: string): boolean {
   return route === "overview";
 }
 
+/**
+ * Whether a change of the phone query redraws the page now. Not while a Dashboard FiRe input
+ * (`[data-fire]`, overview.ts) has the focus: it saves only on change, so a redraw would lose the
+ * typed value; its commit on blur redraws at the new width anyway.
+ */
+export function redrawOnPhoneChange(route: string, focused: { matches(selector: string): boolean } | null): boolean {
+  return drawsCharts(route) && !focused?.matches("[data-fire]");
+}
+
 /** The viewBox width: the chart's own, or at phone width the room the chart gets, so its text renders at 1:1 and stays readable. */
 export function chartWidth(wanted: number, viewport: number | undefined = globalThis.innerWidth): number {
   return viewport !== undefined && viewport <= PHONE_MAX ? Math.max(240, viewport - PHONE_CHROME) : wanted;
@@ -82,7 +92,7 @@ export function niceMax(v: number): number {
 /** Short axis numbers: 7,5k / 1,2M. */
 export function compact(v: number): string {
   const a = Math.abs(v);
-  const nf = (n: number, d: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: d }).format(n);
+  const nf = (n: number, digits: number) => formatNumber(n, { digits, trim: true });
   if (a >= 1e6) return `${nf(v / 1e6, 1)}M`;
   if (a >= 1000) return `${nf(v / 1000, 1)}k`;
   return nf(v, a < 10 ? 1 : 0);
@@ -91,7 +101,7 @@ export function compact(v: number): string {
 /** Value labels: like the axis, but whole thousands from 10k up, so they fit above a bar. */
 function labelText(v: number): string {
   const a = Math.abs(v);
-  if (a >= 1e4 && a < 1e6) return `${new Intl.NumberFormat(locale(), { maximumFractionDigits: 0 }).format(v / 1000)}k`;
+  if (a >= 1e4 && a < 1e6) return `${formatNumber(v / 1000)}k`;
   return compact(v);
 }
 

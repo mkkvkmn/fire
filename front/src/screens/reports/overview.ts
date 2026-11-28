@@ -26,12 +26,13 @@ import { addMonths, monthsBetween, shiftPeriod, type Period } from "../../analyt
 import type { ReportState } from "../../app/reportState";
 import type { FireSettings } from "../../storage/project";
 import { renderChart, type Series } from "../../ui/charts";
+import { formatInput, formatNumber } from "../../ui/format";
 import { html, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon, type IconName } from "../../ui/icons";
 import { PeriodPicker, periodName } from "../../ui/periodPicker";
-import { showSelectedTabs } from "../../ui/tabs";
-import { fmt, locale, t, type TextKey } from "../../ui/texts";
+import { bindTabKeys, showSelectedTabs, tabButton } from "../../ui/tabs";
+import { fmt, t, type TextKey } from "../../ui/texts";
 import { bindFilterBar, eur, num, pct, reportBar } from "./common";
 import { pickGoal, pickedGoals } from "./goalPick";
 
@@ -80,15 +81,16 @@ function buckets(p: Period, grain: Grain): Bucket[] {
   return [...out.values()];
 }
 
-function signed(v: number, text: string): string {
-  return `${v > 0 ? "+" : v < 0 ? "−" : ""}${text}`;
-}
+/**
+ * Under this earlier value (in euros) a change has no percentage. It shows as 0 € on screen, and a
+ * share of almost nothing reads as noise: a debt of 0.10 € that became 12 500 € would be +12 499 900 %.
+ */
+export const SMALL_BASE = 1;
 
-/** Change as a percentage of |before|: "+6,2 %". */
-function pctChange(now: number, before: number): string {
-  if (before === 0) return "";
-  const v = (now - before) / Math.abs(before);
-  return signed(v, pct(Math.abs(v), 1));
+/** Change as a percentage of |before|: "+6.2%" (en), "+6,2 %" (fi); empty under SMALL_BASE. */
+export function pctChange(now: number, before: number): string {
+  if (Math.abs(before) < SMALL_BASE) return "";
+  return pct((now - before) / Math.abs(before), 1, true);
 }
 
 /** The change badge: green ("up") when the change is the good direction, red ("down") when not. */
@@ -118,22 +120,8 @@ export function debtDelta(debt: number, before: number | null): string {
   return c.pct ? html`<span class="delta ${c.good ? "up" : "down"}">${c.pct}</span>` : "";
 }
 
-/** One pill of a pill strip: a tab with its selected state for screen readers. `data` is the data-attribute name. */
-function pillTab(data: string, id: string, selected: boolean, label: string): string {
-  return html`<button
-    type="button"
-    role="tab"
-    class="${selected ? "on" : ""}"
-    aria-selected="${String(selected)}"
-    data-${raw(data)}="${id}"
-  >
-    ${label}
-  </button>`;
-}
-
-function nf(v: number, digits = 1): string {
-  return new Intl.NumberFormat(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
-}
+/** Years or percentage points with one decimal. */
+const nf = (v: number, change = false) => formatNumber(v, { digits: 1, change });
 
 /** The overview's tabs and chart step, remembered in this browser (a view, not project data). */
 const VIEW_KEY = "fire.overviewView";
@@ -178,6 +166,7 @@ export class OverviewScreen {
       onChange: (from, to) => this.state.set({ preset: "custom", custom: { from, to } }),
     });
     bindFilterBar(root, state);
+    bindTabKeys(root);
     root.addEventListener("click", (e) => this.onClick(e));
     root.addEventListener("change", (e) => this.onChange(e));
     root.addEventListener(
@@ -233,15 +222,7 @@ export class OverviewScreen {
   }
 
   private mainTab(id: Main, ic: IconName, label: TextKey): string {
-    return html`<button
-      type="button"
-      role="tab"
-      class="${this.main === id ? "on" : ""}"
-      aria-selected="${String(this.main === id)}"
-      data-main="${id}"
-    >
-      ${raw(icon(ic))}${t(label)}
-    </button>`;
+    return tabButton({ data: "main", id, selected: this.main === id, label: t(label), before: icon(ic) });
   }
 
   // ---- comparison
@@ -300,7 +281,7 @@ export class OverviewScreen {
           html`${t(g.lowerIsBetter ? "goalBudget" : "goalTarget")}`,
           num(pct(ratio), { filter: {}, target: g.name }),
           html`<span class="delta ${tone}" title="${t(g.lowerIsBetter ? "goalLowerBetter" : "goalHigherBetter")}"
-            >${raw(num(eur(Math.abs(g.actual)), { filter: {}, target: g.name }))} / ${eur(Math.abs(g.goal))} €</span
+            >${raw(num(eur(Math.abs(g.actual)), { filter: {}, target: g.name }))} / ${eur(Math.abs(g.goal))}</span
           >`,
         );
       })
@@ -328,14 +309,12 @@ export class OverviewScreen {
     const spBefore = vs === "none" ? null : vs === "target" ? saastoPct(this.state.targetModel()!, p) : saastoPct(m, shiftPeriod(p, -12));
     const spDelta =
       sp !== null && spBefore !== null
-        ? this.delta(sp, spBefore, true, signed(sp - spBefore, fmt("ppUnit", { n: nf(Math.abs(sp - spBefore) * 100, 0) })))
+        ? this.delta(sp, spBefore, true, fmt("ppUnit", { n: formatNumber((sp - spBefore) * 100, { change: true }) }))
         : "";
     const kv = kassaVuosina(m, snap);
     const kvBefore = before ? kassaVuosina(m, before) : null;
     const kvDelta =
-      kv !== null && kvBefore !== null
-        ? this.delta(kv, kvBefore, true, signed(kv - kvBefore, fmt("yearsUnit", { n: nf(Math.abs(kv - kvBefore)) })))
-        : "";
+      kv !== null && kvBefore !== null ? this.delta(kv, kvBefore, true, fmt("yearsUnit", { n: nf(kv - kvBefore, true) })) : "";
     const key = html`<section class="card kv-card hero">
       <h2>${t("cardKeyFigures")}</h2>
       <div class="kv">
@@ -352,9 +331,9 @@ export class OverviewScreen {
     const flows = html`<section class="card kv-card">
       <h2>${t("tabFlows")}</h2>
       <div class="kv">
-        ${raw(row("income", t("tulot"), "", `${num(eur(ti), { filter: { class: "tulot" }, period: p })} €`, this.delta(ti, this.compare(m, p, tulot), true)))}
-        ${raw(row("spend", t("menot"), "", `${num(eur(me), { filter: { class: "menot" }, period: p })} €`, this.delta(me, this.compare(m, p, menot), false)))}
-        ${raw(row("coins", t("savedLabel"), t("savedSub"), `${eur(sa)} €`, this.delta(sa, this.compare(m, p, saasto), true)))}
+        ${raw(row("income", t("tulot"), "", num(eur(ti), { filter: { class: "tulot" }, period: p }), this.delta(ti, this.compare(m, p, tulot), true)))}
+        ${raw(row("spend", t("menot"), "", num(eur(me), { filter: { class: "menot" }, period: p }), this.delta(me, this.compare(m, p, menot), false)))}
+        ${raw(row("coins", t("savedLabel"), t("savedSub"), eur(sa), this.delta(sa, this.compare(m, p, saasto), true)))}
       </div>
     </section>`;
 
@@ -370,10 +349,10 @@ export class OverviewScreen {
     const wealth = html`<section class="card kv-card">
       <h2>${t("tabWealth")}</h2>
       <div class="kv">
-        ${raw(row("assets", t("varat"), fmt("atMonthEnd", { m: mmyyyy(snap) }), `${num(eur(va), at({ class: "varat" }))} €`, this.delta(va, vaB, true)))}
-        ${raw(row("debt", t("velat"), "", `${num(eur(ve), at({ class: "velat" }))} €`, ve === 0 ? "" : debtDelta(ve, veB)))}
-        ${raw(row("scale", t("nettovarallisuus"), t("netSub"), `${eur(net)} €`, this.delta(net, netB, true)))}
-        ${raw(row("invest", t("sijoitusvarallisuus"), "", `${num(eur(inv), at({ categories: ["sijoitusvarallisuus", "sijoitusvelat"] }))} €`, this.delta(inv, invB, true)))}
+        ${raw(row("assets", t("varat"), fmt("atMonthEnd", { m: mmyyyy(snap) }), num(eur(va), at({ class: "varat" })), this.delta(va, vaB, true)))}
+        ${raw(row("debt", t("velat"), "", num(eur(ve), at({ class: "velat" })), ve === 0 ? "" : debtDelta(ve, veB)))}
+        ${raw(row("scale", t("nettovarallisuus"), t("netSub"), eur(net), this.delta(net, netB, true)))}
+        ${raw(row("invest", t("sijoitusvarallisuus"), "", num(eur(inv), at({ categories: ["sijoitusvarallisuus", "sijoitusvelat"] })), this.delta(inv, invB, true)))}
       </div>
     </section>`;
     return html`<div class="grid g-3 sections">${raw(key)}${raw(flows)}${raw(wealth)}</div>`;
@@ -401,16 +380,14 @@ export class OverviewScreen {
       rows.push(
         html`<tr>
           <td>${raw(year)}</td>
-          <td class="num">${raw(num(`${eur(tulot(m, p))} €`, { filter: { class: "tulot" }, period: p }))}</td>
-          <td class="num">${raw(num(`${eur(me)} €`, { filter: { class: "menot" }, period: p }))}</td>
-          <td class="num">${n ? `${eur(me / n)} €` : ""}</td>
-          <td class="num">${eur(saasto(m, p))} €</td>
+          <td class="num">${raw(num(eur(tulot(m, p)), { filter: { class: "tulot" }, period: p }))}</td>
+          <td class="num">${raw(num(eur(me), { filter: { class: "menot" }, period: p }))}</td>
+          <td class="num">${n ? eur(me / n) : ""}</td>
+          <td class="num">${eur(saasto(m, p))}</td>
           <td class="num">${pct(saastoPct(m, p))}</td>
-          <td class="num">${net === null ? "" : `${eur(net)} €`}</td>
-          <td class="num ${change === null ? "" : change >= 0 ? "up" : "down"}">
-            ${change === null ? "" : `${signed(change, eur(Math.abs(change)))} €`}
-          </td>
-          <td class="num">${snap ? `${eur(sijoitusvarallisuus(m, snap))} €` : ""}</td>
+          <td class="num">${net === null ? "" : eur(net)}</td>
+          <td class="num ${change === null ? "" : change >= 0 ? "up" : "down"}">${change === null ? "" : eur(change, true)}</td>
+          <td class="num">${snap ? eur(sijoitusvarallisuus(m, snap)) : ""}</td>
           <td class="num">${kv === null ? "" : fmt("yearsUnit", { n: nf(kv) })}</td>
         </tr>`,
       );
@@ -451,7 +428,7 @@ export class OverviewScreen {
     const grain = this.grain ?? (months > 36 ? "year" : months > 18 ? "quarter" : "month");
     const bs = buckets(p, grain);
     const pills = (["all", "tulot", "menot", "osingot"] as FlowTab[])
-      .map((x) => pillTab("flowtab", x, this.flowTab === x, t(x === "all" ? "summaryTitle" : x)))
+      .map((x) => tabButton({ data: "flowtab", id: x, selected: this.flowTab === x, label: t(x === "all" ? "summaryTitle" : x) }))
       .join("");
     const seg = (["month", "quarter", "year"] as Grain[])
       .map(
@@ -485,7 +462,7 @@ export class OverviewScreen {
           { name: t("saasto"), role: "net", kind: "line", values: bs.map((b) => saasto(m, b.period)) },
           ...this.compareSeries(m, bs, t("saasto"), saasto, "line"),
         ],
-        format: (v) => `${eur(v)} €`,
+        format: (v) => eur(v),
         pick: { selected: picked },
       });
       table = this.summaryTable(m, tp);
@@ -502,7 +479,7 @@ export class OverviewScreen {
           ...this.compareSeries(m, bs, t(kind), spec.measure, "bar"),
           { name: t("avg12Long"), role: "net", kind: "line", values: bs.map((b) => avg12(m, b.period.to, spec.measure)) },
         ],
-        format: (v) => `${eur(v)} €`,
+        format: (v) => eur(v),
         pick: { selected: picked },
       });
       table = this.flowTable(m, tp, kind);
@@ -614,7 +591,7 @@ export class OverviewScreen {
         ? ""
         : html`<td class="num">${pct(spB)}</td>
             <td class="num ${sp !== null && spB !== null && sp >= spB ? "up" : "down"}">
-              ${sp !== null && spB !== null ? signed(sp - spB, fmt("ppUnit", { n: nf(Math.abs(sp - spB) * 100, 1) })) : ""}
+              ${sp !== null && spB !== null ? fmt("ppUnit", { n: nf((sp - spB) * 100, true) }) : ""}
             </td>`;
     return html`<table class="detail wide flow">
       ${raw(this.flowHead(p, t("colItem"), t("colSum")))}
@@ -689,7 +666,7 @@ export class OverviewScreen {
     const months = monthsBetween(p.from, p.to);
     const has = months.map((mo) => m.hasData(mo));
     const pills = (["all", "varat", "velat"] as WealthTab[])
-      .map((x) => pillTab("wealthtab", x, this.wealthTab === x, t(x === "all" ? "summaryTitle" : x)))
+      .map((x) => tabButton({ data: "wealthtab", id: x, selected: this.wealthTab === x, label: t(x === "all" ? "summaryTitle" : x) }))
       .join("");
     const at = (mo: string, f: RowFilter) =>
       JSON.stringify({ filter: { classes: ["varat", "velat"], ...f }, period: { from: mo, to: mo } });
@@ -697,7 +674,7 @@ export class OverviewScreen {
       categories: months.map((mo) => mmyyyy(mo)),
       axis: months.map((mo) => `${mo.slice(5, 7)}/${mo.slice(2, 4)}`),
       width: 1000,
-      format: (v: number) => `${eur(v)} €`,
+      format: (v: number) => eur(v),
     };
     const val = (f: RowFilter) => months.map((mo, i) => (has[i] ? balance(m, mo, f) : null));
     /** The same balance a year earlier, when a comparison is chosen (balances have no targets). */
@@ -817,7 +794,7 @@ export class OverviewScreen {
           b === null
             ? ""
             : html`<td class="num">${eur(b)}</td>
-                <td class="num ${good}">${signed(ch!, eur(Math.abs(ch!)))}</td>
+                <td class="num ${good}">${eur(ch!, true)}</td>
                 <td class="num ${good}">${debt ? debt.pct : pctChange(now, b)}</td>`,
         )}
       </tr>`;
@@ -917,7 +894,7 @@ export class OverviewScreen {
         >${label}<span class="pct ${extra ? "has-reset" : ""}"
           ><input
             data-fire="${key}"
-            value="${nf(value, key === "spend" || key === "invest" ? 0 : 1).replace(/[.,]0$/, "")}"
+            value="${formatInput(value, key === "spend" || key === "invest" ? 0 : 1)}"
             inputmode="${mode}"
           />${raw(extra)}<span>${unit}</span></span
         >${raw(hint)}</label
@@ -982,10 +959,10 @@ export class OverviewScreen {
           values: [...actualYears.map((x) => x.need), ...forecast.map(() => r.target)],
         },
       ],
-      format: (v) => `${eur(v)} €`,
+      format: (v) => eur(v),
       marker: fireIdx >= 0 ? { index: fireIdx, label: `FiRe ${mmyyyy(r.month!)}` } : undefined,
       // the spending the needed amount is based on: the year's 12-month average, then the forecast's
-      tipExtra: (i) => [`${t("fireSpendAvg")}: ${eur(actualYears[i]?.spend ?? spend)} €`],
+      tipExtra: (i) => [`${t("fireSpendAvg")}: ${eur(actualYears[i]?.spend ?? spend)}`],
     });
     // chart 2: per year, spending's 12-month average and the years of spending covered, at year end
     const years: { year: number; spend: number | null; kassa: number | null }[] = [];
@@ -1004,7 +981,7 @@ export class OverviewScreen {
         { name: t("fireSpendAvg"), role: "menot", kind: "bar", values: years.map((x) => x.spend) },
         { name: t("kassaVuosina"), role: "net", kind: "line", axis: "right", values: years.map((x) => x.kassa) },
       ],
-      format: (v) => `${eur(v)} €`,
+      format: (v) => eur(v),
       formatRight: (v) => fmt("yearsUnit", { n: nf(v) }),
     });
     return html` <div class="fire-inputs">
@@ -1016,10 +993,10 @@ export class OverviewScreen {
       <div class="fire-result">
         <div class="fire-date"><span class="small muted">${t("fireDateLabel")}</span>${raw(date)}</div>
         <div class="fire-kv">
-          <span class="small muted">${t("fireTarget")}</span><b>${eur(r.target)} €</b><span class="small muted">${t("fireTargetSub")}</span>
+          <span class="small muted">${t("fireTarget")}</span><b>${eur(r.target)}</b><span class="small muted">${t("fireTargetSub")}</span>
         </div>
         <div class="fire-kv">
-          <span class="small muted">${t("fireNow")}</span><b>${eur(start)} €</b
+          <span class="small muted">${t("fireNow")}</span><b>${eur(start)}</b
           ><span class="small muted">${fmt("fireShare", { p: pct(r.target === 0 ? null : start / r.target, 1) })}</span>
         </div>
         <div class="fire-kv">
@@ -1036,7 +1013,7 @@ export class OverviewScreen {
           : "",
       )}
       ${raw(chart1)}
-      <p class="small muted fire-note">${fmt("fireNote", { spend: eur(spend * 12), tax: nf(f.tax, 0), target: eur(r.target) })}</p>
+      <p class="small muted fire-note">${fmt("fireNote", { spend: eur(spend * 12), tax: pct(f.tax / 100), target: eur(r.target) })}</p>
       <div class="fire-chart2">
         ${raw(chart2)}
         <p class="small muted">${t("kassaVuosinaHelp")}</p>

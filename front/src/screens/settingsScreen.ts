@@ -40,7 +40,7 @@ import {
 } from "../project/service";
 import type { Project } from "../storage/project";
 import { renderDiff } from "../ui/diffView";
-import { formatAmount, formatCount, formatDate } from "../ui/format";
+import { formatCount, formatDate, formatInput, formatMoney, formatPercent } from "../ui/format";
 import { bindCombos, combo, type ComboOption } from "../ui/combo";
 import { categoryOptions } from "../ui/reserved";
 import { RESERVED_PATHS, reservedNode } from "../engine/reserved";
@@ -67,7 +67,8 @@ import { html, raw } from "../ui/html";
 import { icon } from "../ui/icons";
 import { periodName } from "../ui/periodPicker";
 import { PRE_WHAT } from "../ui/preprocessors";
-import { showSelectedTabs } from "../ui/tabs";
+import { bindTabKeys, showSelectedTabs, tabButton } from "../ui/tabs";
+import { keepTableRoles } from "../ui/tableRoles";
 import { fmt, plural, t, type TextKey } from "../ui/texts";
 
 /** Where a rule drafted by startRule comes from (Luokittelu), beyond the address to go back to. */
@@ -121,6 +122,7 @@ export class SettingsScreen {
     /** The rule editor drawn over another page closed: that page redraws (and hides this screen). */
     private readonly onOverlayClose: () => void = () => {},
   ) {
+    bindTabKeys(root);
     root.addEventListener("click", (e) => this.onClick(e));
     root.addEventListener("input", (e) => this.onEdit(e));
     // details do not bubble their toggle: listen while capturing
@@ -270,17 +272,14 @@ export class SettingsScreen {
       profiles: p.getProfiles().length,
       categories: p.getSettings().categories?.length,
     };
-    const tabs = TABS.map(
-      ([id, label]) =>
-        html`<button
-          type="button"
-          role="tab"
-          class="${id === this.tab ? "on" : ""}"
-          aria-selected="${String(id === this.tab)}"
-          data-tab="${id}"
-        >
-          ${t(label)}${raw(count[id] ? html` <span class="count">${count[id]}</span>` : "")}
-        </button>`,
+    const tabs = TABS.map(([id, label]) =>
+      tabButton({
+        data: "tab",
+        id,
+        selected: id === this.tab,
+        label: t(label),
+        after: count[id] ? html` <span class="count">${count[id]}</span>` : "",
+      }),
     ).join("");
     let body: string;
     switch (this.tab) {
@@ -325,6 +324,7 @@ export class SettingsScreen {
       if (focus && focus !== this.focused) this.showRule(focus);
     }
     showSelectedTabs(this.root);
+    keepTableRoles(this.root);
     this.focused = focus;
     this.restoreFocus();
     if (this.focusDrawer) {
@@ -499,7 +499,13 @@ export class SettingsScreen {
   /** The input for one field of a list item: a select, a combo, a date or a text field. */
   private control(i: number, c: Col, item: Item, placeholder = ""): string {
     const v = item[c.key];
-    const text = v === undefined || v === null || (typeof v === "number" && Number.isNaN(v)) ? "" : String(v);
+    // number columns hold euros (rule amounts, target and correction amounts): printed as the input reads them back
+    const text =
+      v === undefined || v === null || (typeof v === "number" && Number.isNaN(v))
+        ? ""
+        : typeof v === "number"
+          ? formatInput(v, 2)
+          : String(v);
     const attrs = html`data-i="${i}" data-k="${c.key}" aria-label="${t(c.label)}"`;
     if (c.kind === "class" || c.kind === "amountMatch") {
       const choices = c.kind === "class" ? CLASSES : AMOUNT_MATCH;
@@ -688,7 +694,10 @@ export class SettingsScreen {
   /** Redraws one line of the list after an edit in the editor, so the line always shows the item. */
   private refreshLine(i: number): void {
     const tr = this.root.querySelector<HTMLElement>(`tr[data-line="${i}"]`);
-    if (tr && this.lineHtml) tr.innerHTML = this.lineHtml(i);
+    if (tr && this.lineHtml) {
+      tr.innerHTML = this.lineHtml(i);
+      keepTableRoles(this.root);
+    }
   }
 
   /** The order arrows of a line, for a list whose order matters (rules: the last match wins). */
@@ -739,7 +748,7 @@ export class SettingsScreen {
     },
   ): string {
     this.lineHtml = null;
-    if (items.length === 0) return html`<p class="muted">${t("noRows")}</p>`;
+    if (items.length === 0) return html`<p class="muted">${emptyListText(tab)}</p>`;
     const at = this.openEdit[tab];
     const acts = (i: number) =>
       html`<td class="row-actions">
@@ -1003,7 +1012,7 @@ export class SettingsScreen {
     const item = (row: SourceRow, note: string) =>
       html`<li>
         <span class="what">${row.fields.description || row.fields.info}</span>
-        <span class="num">${formatAmount(row.fields.amount ?? 0)}</span>
+        <span class="num">${formatMoney(row.fields.amount ?? 0)}</span>
         <span class="small muted">${formatDate(row.fields.date)} · ${row.fields.account}</span>
         <span class="small muted">${note}</span>
       </li>`;
@@ -1234,7 +1243,7 @@ export class SettingsScreen {
         return html`<td>${raw(x.name ? html`${x.name}` : html`<span class="muted">${t("unnamed")}</span>`)}</td>
           <td class="small">${when}</td>
           <td>${x.owner}</td>
-          <td class="num">${Number.isFinite(x.monthlyAmount) ? `${formatAmount(x.monthlyAmount)} €` : ""}</td>
+          <td class="num">${Number.isFinite(x.monthlyAmount) ? formatMoney(x.monthlyAmount) : ""}</td>
           <td class="small">${[x.class, x.category, x.subCategory].filter(Boolean).join(" › ")}</td>
           <td class="num">${raw(count)}</td>`;
       },
@@ -1290,7 +1299,7 @@ export class SettingsScreen {
         const r = byTx.get(f.txId);
         const tx = r
           ? html`<td class="small">
-              <div>${formatDate(r.fields.date)} · <span class="num">${formatAmount(r.fields.amount ?? 0)} €</span></div>
+              <div>${formatDate(r.fields.date)} · <span class="num">${formatMoney(r.fields.amount ?? 0)}</span></div>
               <div class="muted">${r.fields.description}</div>
             </td>`
           : html`<td class="small bad-text" title="${f.txId}">${t("fixNoRow")}</td>`;
@@ -1305,7 +1314,7 @@ export class SettingsScreen {
           ? {
               description: was.description ?? "",
               info: was.info ?? "",
-              amount: was.amount === undefined ? "" : formatAmount(was.amount),
+              amount: was.amount === undefined ? "" : formatInput(was.amount, 2),
               category: was.category ?? "",
               subCategory: was.subCategory ?? "",
             }
@@ -1350,7 +1359,7 @@ export class SettingsScreen {
         /></label>
         <div data-fix-results>${raw(this.fixResults(rows))}</div>
       </details>
-      <h3>${t("tabFixes")} (${d.fixes.length})</h3>
+      <h2 class="h3">${t("tabFixes")} (${d.fixes.length})</h2>
       ${raw(this.filterBox("fixFilterHint"))} ${raw(list)} ${raw(this.deletedList(p))}
     `;
   }
@@ -1374,7 +1383,7 @@ export class SettingsScreen {
             <td>${formatDate(r.fields.date)}</td>
             <td>${r.fields.account}</td>
             <td>${r.fields.description}</td>
-            <td class="num">${formatAmount(r.fields.amount ?? 0)}</td>
+            <td class="num">${formatMoney(r.fields.amount ?? 0)}</td>
             <td class="row-actions">
               <button
                 type="button"
@@ -1415,7 +1424,6 @@ export class SettingsScreen {
     const ms = this.owners(p, d);
     const inData = new Set(this.sourceRows(p).map((r) => r.fields.account));
     const today = new Date().toISOString().slice(0, 10);
-    const pct = (share: number) => `${Math.round(share * 1000) / 10} %`.replace(".", ",");
     /** The account's splits, newest period first. */
     const splitsOf = (a: string) =>
       d.splits
@@ -1431,7 +1439,7 @@ export class SettingsScreen {
         // what the splits give today, else how many there are
         const now = idx.map((i) => d.splits[i]!).filter((x) => x.start <= today && today <= x.end);
         const summary = now.length
-          ? fmt("acctSplitNow", { parts: now.map((x) => `${x.owner} ${pct(x.share)}`).join(", ") })
+          ? fmt("acctSplitNow", { parts: now.map((x) => `${x.owner} ${formatPercent(x.share, { digits: 1, trim: true })}`).join(", ") })
           : idx.length
             ? plural(new Set(idx.map((i) => `${d.splits[i]!.start}|${d.splits[i]!.end}`)).size, "acctPeriodsOne", "acctPeriods")
             : "";
@@ -1529,7 +1537,7 @@ export class SettingsScreen {
       periods.set(key, [...(periods.get(key) ?? []), i]);
     }
     const cols = [...new Set([...ms, ...idx.map((i) => d.splits[i]!.owner)].filter(Boolean))];
-    const shareText = (v: number) => String(Math.round(v * 1000) / 10).replace(".", ",");
+    const shareText = (v: number) => formatInput(v * 100, 1);
     const blocks = [...periods.values()]
       .map((group) => {
         const first = d.splits[group[0]!]!;
@@ -1572,7 +1580,8 @@ export class SettingsScreen {
           <div class="share-list">
             ${raw(shares)}
             <div class="share-row share-total ${ok ? "" : "warn-text"}" title="${ok ? "" : t("sharesNot100")}">
-              <span class="who">${t("sharesTotal")}</span><span class="sum">${ok ? "100" : String(sum).replace(".", ",")} %</span>
+              <span class="who">${t("sharesTotal")}</span
+              ><span class="sum">${formatPercent(ok ? 1 : sum / 100, { digits: 1, trim: true })}</span>
             </div>
           </div>
           <div class="period-foot">
@@ -1599,7 +1608,7 @@ export class SettingsScreen {
           html`<tr>
             <td>
               <div class="small">
-                ${formatDate(r.fields.date)} · ${r.fields.description} · ${formatAmount(r.fields.amount ?? 0)} €
+                ${formatDate(r.fields.date)} · ${r.fields.description} · ${formatMoney(r.fields.amount ?? 0)}
                 <span class="muted mono">${r.sourceFile}</span>
               </div>
             </td>
@@ -1609,7 +1618,7 @@ export class SettingsScreen {
           </tr>`,
       )
       .join("");
-    return html`<h3>${t("deletedTitle")} (${rows.length})</h3>
+    return html`<h2 class="h3">${t("deletedTitle")} (${rows.length})</h2>
       <p class="muted small">${t("deletedBody")}</p>
       <div class="table-wrap">
         <table class="fix-list">
@@ -1645,7 +1654,7 @@ export class SettingsScreen {
     }
     const node = JSON.parse(btn.dataset.node ?? "{}") as CategoryPath;
     const list = p.getSettings().categories ?? [];
-    const warn = (title: string, body = "") => showToast(title, body, undefined, 8000, "warn");
+    const warn = (title: string, body = "") => showToast(title, body, undefined, "warn");
     if (act === "catAdd") {
       const sub = node.category !== "";
       void askText(t(sub ? "catAddSub" : "catAddCategory")).then((name) => {
@@ -2161,5 +2170,19 @@ export class SettingsScreen {
         break;
       }
     }
+  }
+}
+
+/** What an empty Asetukset list says: the thing it holds, and the button that adds one. */
+export function emptyListText(tab: ListTab): string {
+  switch (tab) {
+    case "rules":
+      return fmt("emptyRules", { b: t("addRule") });
+    case "targets":
+      return fmt("emptyTargets", { b: t("addTarget") });
+    case "fixes":
+      return t("emptyFixes");
+    case "splits":
+      return t("emptySplits");
   }
 }

@@ -1,6 +1,6 @@
 // Tests the sidebar links: at phone width the labels are hidden visually (style.css), so each main
 // link must still carry its label text as the accessible name, and its icon must be hidden.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sidebar, stepState, type ShellContext } from "./shell";
 import { setLang, t } from "./texts";
 
@@ -69,5 +69,25 @@ describe("Tuonti step marks", () => {
 
   it("does not mark Luokittelu done while a file is not read yet", () => {
     expect(stepState("classify", at({ files: 1, classify: 0, fixes: 0 }))).toBe("");
+  });
+});
+
+describe("sidebar sub-links", () => {
+  const on = (route: string, counts = { files: 0, classify: 0, fixes: 0 }) => sidebar({ ...ctx, route, counts } as unknown as ShellContext);
+
+  it("lists the Tuonti steps and the Asetukset tabs only in their own section", () => {
+    vi.stubGlobal("location", { hash: "#/settings/rules" });
+    expect(on("overview")).not.toContain('href="#/import/files"');
+    expect(on("overview")).not.toContain('href="#/settings/rules"');
+    expect(on("import")).toContain('href="#/import/files"');
+    expect(on("import")).not.toContain('href="#/settings/rules"');
+    expect(on("settings")).toContain('href="#/settings/rules"');
+    expect(on("settings")).not.toContain('href="#/import/files"');
+    vi.unstubAllGlobals();
+  });
+
+  it("puts the steps' to-do count on the Tuonti link outside Tuonti", () => {
+    expect(on("overview", { files: 1, classify: 2, fixes: 0 })).toMatch(/href="#\/import"[^>]*>[\s\S]*?<span class="badge">3<\/span><\/a/);
+    expect(on("import", { files: 1, classify: 2, fixes: 0 })).not.toMatch(/href="#\/import" [\s\S]*?<span class="badge">3<\/span>/);
   });
 });

@@ -62,9 +62,10 @@ const SETTINGS_TABS: [string, TextKey][] = [
   ["scripts", "tabScripts"],
 ];
 
-/** Asetukset's tabs, always listed like the Tuonti steps; the current one is marked while Asetukset is shown. */
+/** Asetukset's tabs, listed like the Tuonti steps while Asetukset is shown (the page has the same tabs); the current one is marked. */
 function settingsSubs(ctx: ShellContext): string {
-  const cur = ctx.route === "settings" ? location.hash.split("/")[2] || ctx.settingsTab || "rules" : "";
+  if (ctx.route !== "settings") return "";
+  const cur = location.hash.split("/")[2] || ctx.settingsTab || "rules";
   return SETTINGS_TABS.map(
     ([id, label], i) =>
       html`<a
@@ -104,19 +105,24 @@ export function sidebar(ctx: ShellContext): string {
             : "",
         )}
       </div>`;
-  const flow = FLOW_STEPS.map((step, i) => {
-    const st = stepState(step, ctx);
-    return html`<a href="#/import/${step}" class="nav-sub flow-sub ${i < FLOW_STEPS.length - 1 ? "more" : ""} ${st}"
-      ><span class="dot"></span><span class="lbl">${t(STEP_LABEL[step])}</span>${raw(badge(ctx.counts[step]))}</a
-    >`;
-  }).join("");
+  // the steps only while Tuonti is shown (its stepper has them too); elsewhere the link carries their to-do count
+  const importing = ctx.route === "import";
+  const toDo = FLOW_STEPS.reduce((n, step) => n + ctx.counts[step], 0);
+  const flow = (importing ? FLOW_STEPS : [])
+    .map((step, i) => {
+      const st = stepState(step, ctx);
+      return html`<a href="#/import/${step}" class="nav-sub flow-sub ${i < FLOW_STEPS.length - 1 ? "more" : ""} ${st}"
+        ><span class="dot"></span><span class="lbl">${t(STEP_LABEL[step])}</span>${raw(badge(ctx.counts[step]))}</a
+      >`;
+    })
+    .join("");
   // by how often each part is used: reports daily, Tuonti monthly, Asetukset and Projekti rarely
   const nav =
     html`<div class="nav-group">${t("navGroupReports")}</div>` +
     link("overview", t("navOverview"), "summary", ctx.route === "overview") +
     link("rows", t("navRows"), "rows", ctx.route === "rows") +
     html`<div class="nav-group">${t("navGroupData")}</div>` +
-    link("import", t("navImport"), "import", ctx.route === "import") +
+    link("import", t("navImport"), "import", importing, importing ? "" : badge(toDo)) +
     flow +
     link("settings", t("navSettings"), "settings", ctx.route === "settings") +
     settingsSubs(ctx) +

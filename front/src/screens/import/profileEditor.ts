@@ -14,7 +14,7 @@ import { splitParts } from "../../engine/split";
 import { isXlsxName, sheetNames } from "../../engine/tables";
 import type { SourceProfile, Table } from "../../engine/types";
 import type { Project } from "../../storage/project";
-import { formatAmount, formatDate } from "../../ui/format";
+import { formatDate, formatMoney, formatPercent } from "../../ui/format";
 import { html, raw } from "../../ui/html";
 import { icon } from "../../ui/icons";
 import { rowCutWarning } from "../../ui/rowCut";
@@ -35,10 +35,18 @@ export function fileProblemText(bytes: Uint8Array): string {
   return bytes.length === 0 ? t("fileEmpty") : "";
 }
 
-/** Splits the files that block the import: those no reading can help (too large, empty) and those that only need a file profile. */
-export function countOpenFiles(open: { bytes: Uint8Array }[]): { unreadable: number; noProfile: number } {
+/**
+ * Splits the files that block the import: those no reading can help (too large, empty), those whose
+ * file profile does not read them (the row says Cannot be read), and those that only need a profile.
+ */
+export function countOpenFiles(open: { bytes: Uint8Array; profileId: string }[]): {
+  unreadable: number;
+  readError: number;
+  noProfile: number;
+} {
   const unreadable = open.filter((f) => fileProblemText(f.bytes) !== "").length;
-  return { unreadable, noProfile: open.length - unreadable };
+  const noProfile = open.filter((f) => fileProblemText(f.bytes) === "" && f.profileId === "").length;
+  return { unreadable, readError: open.length - unreadable - noProfile, noProfile };
 }
 
 export class ProfileEditor {
@@ -172,6 +180,11 @@ export class ProfileEditor {
     return "";
   }
 
+  /** The reason beside the disabled Save: a file that cannot be read has its reason in the mapping card already. */
+  saveNote(): string {
+    return this.table ? this.problem() : "";
+  }
+
   // ---- markup
 
   /** `back`: where the editor was opened from (Tuonti › Tiedostot, or Asetukset › Tiedostoprofiilit); back and Peruuta go there. */
@@ -200,7 +213,7 @@ export class ProfileEditor {
       </div>
       <div class="actions flow-next">
         <a class="btn" href="${back.href}">${t("cancel")}</a><span class="grow"></span>
-        <span class="small bad-text" data-problem>${this.problem()}</span>
+        <span class="small bad-text" data-problem>${this.saveNote()}</span>
         <button type="button" class="primary" data-imp="saveProfile" ${raw(this.problem() ? "disabled" : "")}>${t("saveProfile")}</button>
       </div>
       ${raw(this.readingOpen ? this.readingDrawer() : "")}`;
@@ -735,8 +748,9 @@ export class ProfileEditor {
 
   previewCard(defaultOwner: string): string {
     if (!this.table)
+      // the reason is in the mapping card above, once: here only why there is nothing to show
       return html`<div class="preview-head"><h3>${t("previewTitle3")}</h3></div>
-        <div class="note err small">${this.readFailed()}</div>`;
+        <p class="small muted preview-sub">${t("previewNotRead")}</p>`;
     const records = tableRecords(this.table);
     const rows = records.map((c) => normalizeRow(c, this.draft));
     const dateErrors = rows.filter((r) => r.date === null).length;
@@ -749,7 +763,7 @@ export class ProfileEditor {
     const owner = (account: string, date: string | null) =>
       date
         ? splitParts(account, date, splits, defaultOwner, owners)
-            .map((p) => (p.split && p.share < 1 ? `${p.owner} ${Math.round(p.share * 100)} %` : p.owner))
+            .map((p) => (p.split && p.share < 1 ? `${p.owner} ${formatPercent(p.share)}` : p.owner))
             .join(" · ")
         : "";
     const body = rows
@@ -764,7 +778,7 @@ export class ProfileEditor {
             <td class="muted">${r.info}</td>
             <td>${r.account}</td>
             <td class="muted">${owner(r.account, r.date)}</td>
-            <td class="num ${r.amount === null ? "bad-text" : ""}">${r.amount === null ? "?" : `${formatAmount(r.amount)} €`}</td>
+            <td class="num ${r.amount === null ? "bad-text" : ""}">${r.amount === null ? "?" : formatMoney(r.amount)}</td>
           </tr>`,
       )
       .join("");
