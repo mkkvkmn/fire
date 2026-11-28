@@ -67,6 +67,7 @@ import { html, raw } from "../ui/html";
 import { icon } from "../ui/icons";
 import { periodName } from "../ui/periodPicker";
 import { PRE_WHAT } from "../ui/preprocessors";
+import { showSelectedTabs } from "../ui/tabs";
 import { fmt, plural, t, type TextKey } from "../ui/texts";
 
 /** Where a rule drafted by startRule comes from (Luokittelu), beyond the address to go back to. */
@@ -323,6 +324,7 @@ export class SettingsScreen {
       this.updateRuleCounts();
       if (focus && focus !== this.focused) this.showRule(focus);
     }
+    showSelectedTabs(this.root);
     this.focused = focus;
     this.restoreFocus();
     if (this.focusDrawer) {

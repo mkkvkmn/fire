@@ -31,7 +31,8 @@ export interface ShellContext {
 }
 
 function link(route: Route, label: string, ic: IconName, active: boolean, extra = ""): string {
-  return html`<a href="#/${route}" class="${active ? "active" : ""}" ${raw(active ? 'aria-current="page"' : "")}
+  // aria-label as well as the label span: at phone width the span is clipped, and some accessibility trees then drop it
+  return html`<a href="#/${route}" class="${active ? "active" : ""}" aria-label="${label}" ${raw(active ? 'aria-current="page"' : "")}
     >${raw(icon(ic))}<span class="lbl">${label}</span>${raw(extra)}</a
   >`;
 }
@@ -127,10 +128,13 @@ export function sidebar(ctx: ShellContext): string {
     </div>
     ${raw(saveBox)}
     <nav class="nav" aria-label="${t("navProject")}">${raw(nav)}</nav>
-    <div class="side-foot">
-      <div class="privacy">${raw(icon("shield"))}<span>${t("privacyLine")}</span></div>
-      ${raw(meta())}
-    </div>`;
+    <div class="side-foot">${raw(footer())}</div>`;
+}
+
+/** Privacy note, language button and version line: the sidebar's foot, and the Project page's at phone width, where the sidebar hides it. */
+export function footer(): string {
+  return html`<div class="privacy">${raw(icon("shield"))}<span>${t("privacyLine")}</span></div>
+    ${raw(meta())}`;
 }
 
 /** Language button and version line, shared by the sidebar and the welcome screen. */

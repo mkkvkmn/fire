@@ -11,6 +11,7 @@ import { formatCount } from "../ui/format";
 import { html, raw } from "../ui/html";
 import { icon } from "../ui/icons";
 import { PeriodPicker } from "../ui/periodPicker";
+import { footer } from "../ui/shell";
 import { fmt, locale, plural, t } from "../ui/texts";
 
 function backupName(fileName: string, now = new Date()): string {
@@ -87,7 +88,8 @@ export class ProjectScreen {
       <div class="section-label">${t("membersTitle")}</div>
       ${raw(this.membersCard())}
       <div class="section-label">${t("sourceFilesTitle")}</div>
-      ${raw(this.filesCard())}`;
+      ${raw(this.filesCard())}
+      <div class="phone-foot">${raw(footer())}</div>`;
     this.lockPicker.mount(this.root.querySelector<HTMLElement>("[data-lock-picker]"));
     this.refreshPicker.mount(this.root.querySelector<HTMLElement>("[data-refresh-picker]"));
   }

@@ -30,6 +30,7 @@ import { html, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon, type IconName } from "../../ui/icons";
 import { PeriodPicker, periodName } from "../../ui/periodPicker";
+import { showSelectedTabs } from "../../ui/tabs";
 import { fmt, locale, t, type TextKey } from "../../ui/texts";
 import { bindFilterBar, eur, num, pct, reportBar } from "./common";
 import { pickGoal, pickedGoals } from "./goalPick";
@@ -228,6 +229,7 @@ export class OverviewScreen {
       </section>`;
     this.picker.mount(this.root.querySelector<HTMLElement>("[data-period]"));
     for (const bar of this.root.querySelectorAll<HTMLElement>("[data-progress]")) bar.style.width = `${bar.dataset.progress}%`;
+    showSelectedTabs(this.root);
   }
 
   private mainTab(id: Main, ic: IconName, label: TextKey): string {

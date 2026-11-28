@@ -639,7 +639,7 @@ const fi = {
   filesAllReady: "Kaikki tiedostot luettavissa",
   filesAllReadyBody: "Jatka luokitteluun. Rivit tuodaan projektiin vasta viimeisessä vaiheessa.",
   filesUnreadableOne:
-    "{n} tiedosto ei voi lukea (liian suuri tai tyhjä). Syy on tiedoston nimen alla. Profiili ei auta: vie tiedosto pankista uudelleen tai poista se tuonnista.",
+    "{n} tiedostoa ei voi lukea (liian suuri tai tyhjä). Syy on tiedoston nimen alla. Profiili ei auta: vie tiedosto pankista uudelleen tai poista se tuonnista.",
   filesUnreadable:
     "{n} tiedostoa ei voi lukea (liian suuri tai tyhjä). Syy on tiedoston nimen alla. Profiili ei auta: vie tiedosto pankista uudelleen tai poista se tuonnista.",
   profileMissing: "Tiedostoprofiili puuttuu",

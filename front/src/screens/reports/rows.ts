@@ -298,12 +298,14 @@ export class RowsScreen {
         const editor = this.fixRow === r.rowId ? this.fixEditor(r, fixList, lockedThrough) : "";
         return (
           html`<tr class="${r.rowType === "Target" ? "target-row" : ""} ${open ? "open" : ""}" data-open="${r.rowId}">
-            <td class="num">${formatDate(r.date)}</td>
-            <td>${r.description}${raw(r.info ? html`<div class="small muted">${r.info}</div>` : "")}</td>
-            <td>${r.account}</td>
-            <td>${raw(cls)}${raw(fixed ? html` <span class="pill warn" title="${t("fixedTitle")}">${t("fixedPill")}</span>` : "")}</td>
-            <td>${raw(owner)}</td>
-            <td class="num ${r.amount < 0 ? "down" : "up"}">${formatAmount(r.amount)} €</td>
+            <td class="num r-date">${formatDate(r.date)}</td>
+            <td class="r-desc">${r.description}${raw(r.info ? html`<div class="small muted">${r.info}</div>` : "")}</td>
+            <td class="r-account">${r.account}</td>
+            <td class="r-class">
+              ${raw(cls)}${raw(fixed ? html` <span class="pill warn" title="${t("fixedTitle")}">${t("fixedPill")}</span>` : "")}
+            </td>
+            <td class="r-owner">${raw(owner)}</td>
+            <td class="num r-amount ${r.amount < 0 ? "down" : "up"}">${formatAmount(r.amount)} €</td>
             <td class="row-actions">${raw(acts)}</td>
           </tr>` +
           editor +

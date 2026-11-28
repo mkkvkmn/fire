@@ -41,9 +41,14 @@ describe.each(["fi", "en"] as const)("sidebar links in %s", (lang) => {
     ]);
   });
 
+  it("gives each main link an aria-label equal to its visible label", () => {
+    const labels = [...markup.matchAll(/<a href="#\/\w+"(?![^>]*nav-sub)[^>]*aria-label="([^"]*)"/g)].map((m) => m[1]);
+    expect(labels).toEqual([t("navOverview"), t("navRows"), t("navImport"), t("navSettings"), t("navProject")]);
+  });
+
   it("hides the icons from screen readers and marks the current page", () => {
     for (const m of links) expect(m[2] ?? "").not.toMatch(/<svg(?![^>]*aria-hidden="true")/);
-    expect(markup).toContain('<a href="#/overview" class="active" aria-current="page"');
+    expect(markup).toContain(`<a href="#/overview" class="active" aria-label="${t("navOverview")}" aria-current="page"`);
   });
 
   it("names the language button by its visible code, with the help text as title", () => {

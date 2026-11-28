@@ -52,6 +52,23 @@ export interface ChartSpec {
   pick?: { selected: number | null };
 }
 
+/** Page width up to which charts are drawn narrow, and what the page and card padding take from it (style.css, phone rules). */
+const PHONE_MAX = 600;
+const PHONE_CHROME = 82;
+
+/** The media query for the same width: the app re-renders when it flips, so the charts get the other viewBox width (main.ts). */
+export const PHONE_QUERY = `(max-width: ${PHONE_MAX}px)`;
+
+/** Whether a route draws charts, so a change of the phone query redraws it. Others hold typed input (editors, forms, staged files) that a redraw would lose. */
+export function drawsCharts(route: string): boolean {
+  return route === "overview";
+}
+
+/** The viewBox width: the chart's own, or at phone width the room the chart gets, so its text renders at 1:1 and stays readable. */
+export function chartWidth(wanted: number, viewport: number | undefined = globalThis.innerWidth): number {
+  return viewport !== undefined && viewport <= PHONE_MAX ? Math.max(240, viewport - PHONE_CHROME) : wanted;
+}
+
 const PAD = { t: 14, r: 12, b: 30, l: 50 };
 
 /** Smallest of 1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10 x 10^n at or above v (four even ticks). */
@@ -96,7 +113,7 @@ const finite = (v: number | null | undefined): v is number => v !== null && v !=
 export function renderChart(spec: ChartSpec): string {
   const n = spec.categories.length;
   if (n === 0) return html`<p class="muted">${t("noData")}</p>`;
-  const W = spec.width ?? 720;
+  const W = chartWidth(spec.width ?? 720);
   const H = spec.height ?? 260;
   const right = spec.series.find((s) => s.axis === "right");
   const pad = { ...PAD, r: right ? 50 : PAD.r };

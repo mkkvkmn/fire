@@ -1530,6 +1530,8 @@ h2.section-title {
 /* a group frames cards that belong together */
 .group {
   display: grid;
+  /* minmax(0, ...): the yearly table scrolls in its own wrap and must not widen the column */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 12px;
   border-radius: 22px;
@@ -2591,6 +2593,11 @@ table.members input {
 
 .side-meta .small {
   font-size: 12px;
+}
+
+/* the sidebar foot at the end of the Project page: only where the sidebar hides it (phone width) */
+.phone-foot {
+  display: none;
 }
 
 /* FiRe analysis: inputs, result, two charts */
@@ -4627,4 +4634,123 @@ details.cat-node[open] > summary::before {
 
 .cat-subs + .cat-add {
   margin-left: 26px;
+}
+
+@media (max-width: 820px) {
+  .phone-foot {
+    display: grid;
+    gap: 10px;
+    margin-top: 32px;
+  }
+}
+
+/* phone: Transactions and Files rows are small cards on a grid, as the rule and category lists are (.list-wrap .row-list above) */
+@media (max-width: 600px) {
+  .rows-table thead,
+  table.files thead {
+    display: none;
+  }
+  .rows-table,
+  .rows-table tbody,
+  table.files,
+  table.files tbody,
+  .rows-table tr.row-detail,
+  .rows-table tr.row-detail > td,
+  .rows-table tr.fix-editor,
+  .rows-table tr.fix-editor > td {
+    display: block;
+  }
+  .rows-table tbody tr[data-open],
+  table.files tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 32px;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  /* the Files edit cell holds two buttons: its column is as wide as they are */
+  table.files tbody tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .rows-table tbody tr[data-open] > td,
+  table.files tbody tr > td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+  /* Transactions. line 1: date, amount, edit (the edit cell keeps its width when empty, so amounts share one right edge).
+     line 2: description. line 3: account and owner. line 4: class */
+  .rows-table .r-date {
+    grid-row: 1;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .rows-table tbody tr[data-open] > td.r-amount {
+    grid-row: 1;
+    grid-column: 2;
+    text-align: right;
+    font-weight: 600;
+  }
+  .rows-table tbody tr[data-open] > td.row-actions {
+    grid-column: 3;
+    grid-row: 1;
+    text-align: right;
+  }
+  .rows-table .row-actions button {
+    opacity: 1;
+  }
+  .rows-table .r-desc {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .rows-table .r-account,
+  .rows-table .r-owner {
+    grid-row: 3;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .rows-table tbody tr[data-open] > td.r-owner {
+    grid-column: 2 / -1;
+    text-align: right;
+  }
+  .rows-table .r-class {
+    grid-row: 4;
+    grid-column: 1 / -1;
+  }
+  /* Files. line 1: file name and Edit. line 2: profile and rows. line 3: status. The warning bar moves from the first cell to the row. */
+  table.files tr.needs td:first-child {
+    box-shadow: none;
+  }
+  table.files tr.needs {
+    box-shadow: inset 3px 0 0 var(--warn);
+  }
+  table.files .f-name {
+    grid-row: 1;
+    grid-column: 1;
+    overflow-wrap: anywhere;
+  }
+  table.files tbody tr > td.row-actions {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: right;
+    white-space: nowrap;
+  }
+  table.files .f-profile {
+    grid-row: 2;
+    grid-column: 1;
+  }
+  table.files tbody tr > td.f-rows {
+    grid-row: 2;
+    grid-column: 2;
+    text-align: right;
+  }
+  table.files .f-status {
+    grid-row: 3;
+    grid-column: 1 / -1;
+  }
+  table.files tbody tr > td:empty {
+    display: none;
+  }
 }

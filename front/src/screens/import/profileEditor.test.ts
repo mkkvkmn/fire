@@ -176,7 +176,7 @@ describe("profile editor", () => {
     expect(plural(1, "filesUnreadableOne", "filesUnreadable")).toMatch(/^1 file cannot/);
     expect(plural(2, "filesUnreadableOne", "filesUnreadable")).toMatch(/^2 files cannot/);
     setLang("fi");
-    expect(plural(1, "filesUnreadableOne", "filesUnreadable")).toMatch(/^1 tiedosto ei/);
+    expect(plural(1, "filesUnreadableOne", "filesUnreadable")).toMatch(/^1 tiedostoa ei voi lukea/);
     expect(plural(2, "filesUnreadableOne", "filesUnreadable")).toMatch(/^2 tiedostoa ei/);
   });
 });

@@ -1,7 +1,7 @@
 // Chart layout: stacked bars share a slot and scale by their total; value labels show only when
 // every label fits.
 import { describe, expect, it } from "vitest";
-import { renderChart } from "./charts";
+import { chartWidth, drawsCharts, PHONE_QUERY, renderChart } from "./charts";
 
 const labels = (svg: string) => [...svg.matchAll(/<text class="lbl"[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
 
@@ -30,5 +30,22 @@ describe("charts", () => {
       series: [{ name: "x", role: "menot", kind: "bar", values: many.map(() => 123456) }],
     });
     expect(labels(svg)).toEqual([]);
+  });
+
+  it("draws narrow at phone width so the text renders at its own size", () => {
+    expect(chartWidth(1000, 375)).toBe(293);
+    expect(chartWidth(1000, 1280)).toBe(1000);
+    expect(chartWidth(720, undefined)).toBe(720);
+  });
+
+  it("names the phone media query with the same limit as the width", () => {
+    expect(PHONE_QUERY).toBe("(max-width: 600px)");
+    expect(chartWidth(1000, 600)).toBe(518);
+    expect(chartWidth(1000, 601)).toBe(1000);
+  });
+
+  it("redraws only the Dashboard when the phone query flips", () => {
+    expect(drawsCharts("overview")).toBe(true);
+    for (const route of ["rows", "import", "settings", "project", "welcome"]) expect(drawsCharts(route)).toBe(false);
   });
 });

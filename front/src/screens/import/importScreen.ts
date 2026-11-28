@@ -263,13 +263,15 @@ export class ImportScreen {
         ].filter(Boolean);
         const problem = fileProblemText(f.bytes);
         return html`<tr class="${needs ? "needs" : ""}" data-find="${find(f.name, f.profileId)}" data-rank="-1">
-          <td>
+          <td class="f-name">
             <span class="mono">${f.name}</span
             >${raw(extra.length ? html`<div class="small muted">${extra.join(" · ")}</div>` : "")}${raw(problem ? html`<div class="small bad-text">${problem}</div>` : "")}${raw(rowCutWarning(f.cut))}
           </td>
-          <td class="${f.profileId ? "" : "muted"}">${f.profileId ? (profiles.get(f.profileId) ?? f.profileId) : t("notRecognised")}</td>
-          <td class="num ${f.profileId ? "" : "muted"}">${f.profileId && !f.error ? formatCount(f.rows.length) : ""}</td>
-          <td>${raw(status(f))}</td>
+          <td class="f-profile ${f.profileId ? "" : "muted"}">
+            ${f.profileId ? (profiles.get(f.profileId) ?? f.profileId) : t("notRecognised")}
+          </td>
+          <td class="num f-rows ${f.profileId ? "" : "muted"}">${f.profileId && !f.error ? formatCount(f.rows.length) : ""}</td>
+          <td class="f-status">${raw(status(f))}</td>
           <td class="num row-actions">
             <a class="btn sm ${needs ? "primary" : ""}" href="#/import/files/edit/${f.key}">${raw(icon("pencil"))}${t("edit")}</a>
             <button
@@ -292,12 +294,12 @@ export class ImportScreen {
       .map(
         (f, i) =>
           html`<tr class="done" data-find="${find(f.name, f.profileId)}" data-rank="${i}">
-            <td><span class="mono">${f.name}</span></td>
-            <td>
+            <td class="f-name"><span class="mono">${f.name}</span></td>
+            <td class="f-profile">
               ${raw(profiles.has(f.profileId) ? html`<a href="#/import/files/profile/${encodeURIComponent(f.profileId)}" title="${t("editProfile")}">${profiles.get(f.profileId)}</a>` : "")}
             </td>
-            <td class="num">${formatCount(f.rowCount)}</td>
-            <td><span class="pill">${fmt("importedOn", { d: date(f.importedAt) })}</span></td>
+            <td class="num f-rows">${formatCount(f.rowCount)}</td>
+            <td class="f-status"><span class="pill">${fmt("importedOn", { d: date(f.importedAt) })}</span></td>
             <td></td>
           </tr>`,
       )

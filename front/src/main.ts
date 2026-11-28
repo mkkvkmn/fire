@@ -10,7 +10,7 @@ import { RowsScreen } from "./screens/reports/rows";
 import { OverviewScreen } from "./screens/reports/overview";
 import { SettingsScreen } from "./screens/settingsScreen";
 import { WelcomeScreen } from "./screens/welcome";
-import { installChartTooltips } from "./ui/charts";
+import { drawsCharts, installChartTooltips, PHONE_QUERY } from "./ui/charts";
 import { html } from "./ui/html";
 import { sampleBanner, sidebar, type Route } from "./ui/shell";
 import { getLang, setLang, t, type Lang } from "./ui/texts";
@@ -220,6 +220,10 @@ window.addEventListener("hashchange", () => {
   if (parseHash().route !== "rows") reports.drill = null;
   render();
   window.scrollTo({ top: 0 });
+});
+// the charts are drawn for the page width: draw them again when it crosses the phone limit (rotating a phone). Only the Dashboard: other screens hold typed input.
+window.matchMedia(PHONE_QUERY).addEventListener("change", () => {
+  if (drawsCharts(parseHash().route)) overview.render();
 });
 reports.subscribe(() => render());
 flow.subscribe(() => render());
