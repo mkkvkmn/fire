@@ -1,8 +1,9 @@
 // The file profile editor's column roles and date examples (no DOM).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Project } from "../../storage/project";
-import { fmt, setLang } from "../../ui/texts";
-import { dateExample, ProfileEditor } from "./profileEditor";
+import { fmt, plural, setLang } from "../../ui/texts";
+import { MAX_FILE_BYTES } from "../../engine/limits";
+import { countOpenFiles, dateExample, fileProblemText, ProfileEditor } from "./profileEditor";
 
 const FILE = new TextEncoder().encode("Päivä;Summa;Saaja;Viesti;Tili\r\n1.2.2024;-12,50;Prisma;KORTTIOSTO;FI00\r\n");
 /** Only what the editor reads from a project. */
@@ -134,5 +135,48 @@ describe("profile editor", () => {
     it("says the dropped count is an upper bound", () => {
       expect(fmt("rowLimitCut", { kept: "1", dropped: "2" })).toContain("up to 2");
     });
+  });
+
+  it("says what to do with a file that is too large, in the language of the page", () => {
+    const big = new Uint8Array(MAX_FILE_BYTES + 1);
+    setLang("en");
+    expect(fileProblemText(big)).toContain("limit is 50 MB");
+    expect(fileProblemText(big)).toContain("shorter period");
+    setLang("fi");
+    expect(fileProblemText(big)).toContain("raja on 50 Mt");
+  });
+
+  it("says what to do with an empty file, and nothing for a readable one", () => {
+    setLang("en");
+    expect(fileProblemText(new Uint8Array(0))).toContain("empty");
+    expect(fileProblemText(FILE)).toBe("");
+    setLang("fi");
+  });
+
+  it("shows the too large message, not a raw error, when the editor cannot read the file", () => {
+    const big = new Uint8Array(MAX_FILE_BYTES + 1);
+    const ed = new ProfileEditor(project, "big.csv", big, "");
+    expect(ed.problem()).toBe(fileProblemText(big));
+  });
+
+  it("counts too large and empty files apart from files that only need a profile", () => {
+    const big = new Uint8Array(MAX_FILE_BYTES + 1);
+    expect(countOpenFiles([{ bytes: big }, { bytes: new Uint8Array(0) }, { bytes: FILE }])).toEqual({ unreadable: 2, noProfile: 1 });
+  });
+
+  it("shows a size above the limit for a file just over it", () => {
+    setLang("en");
+    const over = new Uint8Array(MAX_FILE_BYTES + 300 * 1024);
+    expect(fileProblemText(over)).toContain("51 MB, the limit is 50 MB");
+    setLang("fi");
+  });
+
+  it("has a singular line for exactly one unreadable file, in both languages", () => {
+    setLang("en");
+    expect(plural(1, "filesUnreadableOne", "filesUnreadable")).toMatch(/^1 file cannot/);
+    expect(plural(2, "filesUnreadableOne", "filesUnreadable")).toMatch(/^2 files cannot/);
+    setLang("fi");
+    expect(plural(1, "filesUnreadableOne", "filesUnreadable")).toMatch(/^1 tiedosto ei/);
+    expect(plural(2, "filesUnreadableOne", "filesUnreadable")).toMatch(/^2 tiedostoa ei/);
   });
 });

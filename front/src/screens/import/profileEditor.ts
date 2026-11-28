@@ -8,6 +8,7 @@ import { PRESETS } from "../../engine/presets";
 import { PREPROCESSORS } from "../../engine/preprocessors";
 import { PRE_WHAT } from "../../ui/preprocessors";
 import { matchProfile, missingColumns, normalizeRow } from "../../engine/profiles";
+import { MAX_FILE_BYTES } from "../../engine/limits";
 import { readTable, tableRecords } from "../../engine/read";
 import { splitParts } from "../../engine/split";
 import { isXlsxName, sheetNames } from "../../engine/tables";
@@ -25,6 +26,20 @@ import { drawer } from "../../ui/drawer";
 /** Values shown for each column of the file. */
 const EXAMPLES = 3;
 const PREVIEW_ROWS = 8;
+
+/** What is wrong with a file before any file profile is tried (too large, empty), with the next step; "" when nothing. */
+export function fileProblemText(bytes: Uint8Array): string {
+  if (bytes.length > MAX_FILE_BYTES) {
+    return fmt("fileTooLarge", { n: Math.ceil(bytes.length / 1024 / 1024), max: MAX_FILE_BYTES / 1024 / 1024 });
+  }
+  return bytes.length === 0 ? t("fileEmpty") : "";
+}
+
+/** Splits the files that block the import: those no reading can help (too large, empty) and those that only need a file profile. */
+export function countOpenFiles(open: { bytes: Uint8Array }[]): { unreadable: number; noProfile: number } {
+  const unreadable = open.filter((f) => fileProblemText(f.bytes) !== "").length;
+  return { unreadable, noProfile: open.length - unreadable };
+}
 
 export class ProfileEditor {
   draft: SourceProfile;
@@ -139,10 +154,15 @@ export class ProfileEditor {
     this.load();
   }
 
+  /** Why the file cannot be read, with what to do: the size or empty case in plain words, else the reader's message. */
+  private readFailed(): string {
+    return fileProblemText(this.bytes) || fmt("previewError", { e: this.error });
+  }
+
   /** Problems that block saving, or "" when the profile can be saved. */
   problem(): string {
     const d = this.draft;
-    if (!this.table) return fmt("previewError", { e: this.error });
+    if (!this.table) return this.readFailed();
     const missing = missingColumns(this.table.headers, d);
     if (missing.length) return fmt("colsMissing", { cols: missing.join(", ") });
     if (!d.name.trim()) return t("needProfileName");
@@ -283,7 +303,7 @@ export class ProfileEditor {
       return html`<section class="card flush">
         <div class="map-top">${raw(head)}</div>
         <div class="map-source">${raw(profile)}${raw(this.readingRow())}</div>
-        <div class="note err small map-error">${fmt("previewError", { e: this.error })}</div>
+        <div class="note err small map-error">${this.readFailed()}</div>
       </section>`;
     const roles: [Role, string][] = [
       ["", t("roleNone")],
@@ -612,7 +632,7 @@ export class ProfileEditor {
    * so a change shows its effect without closing the editor. Redrawn alone while a field is typed in.
    */
   readingResult(): string {
-    if (!this.table) return html`<p class="small bad-text">${fmt("previewError", { e: this.error })}</p>`;
+    if (!this.table) return html`<p class="small bad-text">${this.readFailed()}</p>`;
     const problems = this.readingProblems(this.table.headers).errors;
     if (problems.length) return html`<p class="small bad-text">${problems.join(" ")}</p>`;
     return html`<p class="small muted">
@@ -716,7 +736,7 @@ export class ProfileEditor {
   previewCard(defaultOwner: string): string {
     if (!this.table)
       return html`<div class="preview-head"><h3>${t("previewTitle3")}</h3></div>
-        <div class="note err small">${fmt("previewError", { e: this.error })}</div>`;
+        <div class="note err small">${this.readFailed()}</div>`;
     const records = tableRecords(this.table);
     const rows = records.map((c) => normalizeRow(c, this.draft));
     const dateErrors = rows.filter((r) => r.date === null).length;

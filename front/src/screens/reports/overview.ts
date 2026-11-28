@@ -90,6 +90,46 @@ function pctChange(now: number, before: number): string {
   return signed(v, pct(Math.abs(v), 1));
 }
 
+/** The change badge: green ("up") when the change is the good direction, red ("down") when not. */
+export function deltaHtml(now: number, before: number | null, goodUp: boolean, text?: string): string {
+  if (before === null) return "";
+  const d = text ?? pctChange(now, before);
+  if (!d) return "";
+  const up = now - before >= 0;
+  return html`<span class="delta ${up === goodUp ? "up" : "down"}">${d}</span>`;
+}
+
+/**
+ * The change of a debt balance, the one place that owns its amount, direction, colour and percentage.
+ * Debts are stored negative (net worth is the plain sum), so a debt that fell is a balance that rose:
+ * the amount is shown as the debt's change ("−9 680" when the debt fell), and it is good when the
+ * balance did not fall (an unchanged debt counts as good). Rows then add up to their total, also
+ * when a balance is positive or crosses zero.
+ */
+export function debtChange(debt: number, before: number): { change: number; pct: string; good: boolean } {
+  return { change: -(debt - before), pct: pctChange(-debt, -before), good: debt - before >= 0 };
+}
+
+/** The Dashboard card's debt badge, built from debtChange. */
+export function debtDelta(debt: number, before: number | null): string {
+  if (before === null) return "";
+  const c = debtChange(debt, before);
+  return c.pct ? html`<span class="delta ${c.good ? "up" : "down"}">${c.pct}</span>` : "";
+}
+
+/** One pill of a pill strip: a tab with its selected state for screen readers. `data` is the data-attribute name. */
+function pillTab(data: string, id: string, selected: boolean, label: string): string {
+  return html`<button
+    type="button"
+    role="tab"
+    class="${selected ? "on" : ""}"
+    aria-selected="${String(selected)}"
+    data-${raw(data)}="${id}"
+  >
+    ${label}
+  </button>`;
+}
+
 function nf(v: number, digits = 1): string {
   return new Intl.NumberFormat(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
 }
@@ -266,11 +306,7 @@ export class OverviewScreen {
   }
 
   private delta(now: number, before: number | null, goodUp: boolean, text?: string): string {
-    if (before === null) return "";
-    const d = text ?? pctChange(now, before);
-    if (!d) return "";
-    const up = now - before >= 0;
-    return html`<span class="delta ${up === goodUp ? "up" : "down"}">${d}</span>`;
+    return deltaHtml(now, before, goodUp, text);
   }
 
   // ---- YHTEENVETO
@@ -333,7 +369,7 @@ export class OverviewScreen {
       <h2>${t("tabWealth")}</h2>
       <div class="kv">
         ${raw(row("assets", t("varat"), fmt("atMonthEnd", { m: mmyyyy(snap) }), `${num(eur(va), at({ class: "varat" }))} €`, this.delta(va, vaB, true)))}
-        ${raw(row("debt", t("velat"), "", `${num(eur(ve), at({ class: "velat" }))} €`, ve === 0 ? "" : this.delta(ve, veB, true)))}
+        ${raw(row("debt", t("velat"), "", `${num(eur(ve), at({ class: "velat" }))} €`, ve === 0 ? "" : debtDelta(ve, veB)))}
         ${raw(row("scale", t("nettovarallisuus"), t("netSub"), `${eur(net)} €`, this.delta(net, netB, true)))}
         ${raw(row("invest", t("sijoitusvarallisuus"), "", `${num(eur(inv), at({ categories: ["sijoitusvarallisuus", "sijoitusvelat"] }))} €`, this.delta(inv, invB, true)))}
       </div>
@@ -413,12 +449,7 @@ export class OverviewScreen {
     const grain = this.grain ?? (months > 36 ? "year" : months > 18 ? "quarter" : "month");
     const bs = buckets(p, grain);
     const pills = (["all", "tulot", "menot", "osingot"] as FlowTab[])
-      .map(
-        (x) =>
-          html`<button type="button" class="${this.flowTab === x ? "on" : ""}" data-flowtab="${x}">
-            ${t(x === "all" ? "summaryTitle" : x)}
-          </button>`,
-      )
+      .map((x) => pillTab("flowtab", x, this.flowTab === x, t(x === "all" ? "summaryTitle" : x)))
       .join("");
     const seg = (["month", "quarter", "year"] as Grain[])
       .map(
@@ -656,12 +687,7 @@ export class OverviewScreen {
     const months = monthsBetween(p.from, p.to);
     const has = months.map((mo) => m.hasData(mo));
     const pills = (["all", "varat", "velat"] as WealthTab[])
-      .map(
-        (x) =>
-          html`<button type="button" class="${this.wealthTab === x ? "on" : ""}" data-wealthtab="${x}">
-            ${t(x === "all" ? "summaryTitle" : x)}
-          </button>`,
-      )
+      .map((x) => pillTab("wealthtab", x, this.wealthTab === x, t(x === "all" ? "summaryTitle" : x)))
       .join("");
     const at = (mo: string, f: RowFilter) =>
       JSON.stringify({ filter: { classes: ["varat", "velat"], ...f }, period: { from: mo, to: mo } });
@@ -777,8 +803,10 @@ export class OverviewScreen {
     const line = (label: string, f: RowFilter, share: number | null, cls = "", exp = "", sumFn?: (mo: string) => number) => {
       const now = sumFn ? sumFn(snap) : balance(m, snap, f);
       const b = before === null ? null : sumFn ? sumFn(before) : balance(m, before, f);
-      const ch = b === null ? null : now - b;
-      const good = ch === null ? "" : ch >= 0 ? "up" : "down";
+      // debts are stored negative: their change comes from debtChange, as on the Dashboard card
+      const debt = f.class === "velat" && b !== null ? debtChange(now, b) : null;
+      const ch = b === null ? null : debt ? debt.change : now - b;
+      const good = ch === null ? "" : (debt ? debt.good : ch >= 0) ? "up" : "down";
       return html`<tr class="${cls}">
         <td>${raw(exp || '<span class="exp-ph"></span>')}<span>${label}</span></td>
         <td class="num">${raw(num(eur(now), sumFn ? null : drill(snap, f)))}</td>
@@ -788,7 +816,7 @@ export class OverviewScreen {
             ? ""
             : html`<td class="num">${eur(b)}</td>
                 <td class="num ${good}">${signed(ch!, eur(Math.abs(ch!)))}</td>
-                <td class="num ${good}">${pctChange(now, b)}</td>`,
+                <td class="num ${good}">${debt ? debt.pct : pctChange(now, b)}</td>`,
         )}
       </tr>`;
     };

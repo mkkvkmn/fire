@@ -2,7 +2,7 @@
 // migration step of a project without a category list. Markup only; the screen handles the buttons.
 import type { CategoryEntry, CategoryPath } from "../../engine/categories";
 import { nodeKey, type CategoryUse } from "../../project/categories";
-import { CLASSES } from "../../ui/classification";
+import { CLASSES, classTagLabel } from "../../ui/classification";
 import { formatCount } from "../../ui/format";
 import { html, raw } from "../../ui/html";
 import { icon } from "../../ui/icons";
@@ -118,7 +118,7 @@ export function categoryTree(
         .join("");
       return html`<details class="cat-class" data-cat-key="${key}" ${raw(toggled.has(key) ? "" : "open")}>
         <summary>
-          <span class="cls cls-${cls}">${cls}</span
+          <span class="cls cls-${cls}" title="${cls}">${classTagLabel(cls)}</span
           ><span class="cat-name">${label}${raw(r ? html`<small class="muted">${reservedWhat(r)}</small>` : "")}</span
           ><span class="cat-count small muted num">${plural(n, "catRowsOne", "catRows", { n: formatCount(n) })}</span>
         </summary>

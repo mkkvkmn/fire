@@ -13,11 +13,16 @@ export const CLASS_LABEL: Record<string, TextKey> = {
   pois: "classPois",
 };
 
+/** The short name of a class for the tag: the same word the reports use ("Debts", not "velat"). */
+export function classTagLabel(cls: string): string {
+  return (CLASSES as readonly string[]).includes(cls) ? t(cls as (typeof CLASSES)[number]) : cls;
+}
+
 export function classification(cls: string, category: string, subCategory: string): string {
   if (!cls) return html`<span class="pill warn">${t("uncategorised")}</span>`;
   const c = cls.toLowerCase();
   return html`<div class="classif">
-    <span class="cls cls-${c}">${c}</span>
+    <span class="cls cls-${c}" title="${c}">${classTagLabel(c)}</span>
     <div class="cat"><span>${category || t("unnamed")}</span>${raw(subCategory ? html`<small>${subCategory}</small>` : "")}</div>
   </div>`;
 }

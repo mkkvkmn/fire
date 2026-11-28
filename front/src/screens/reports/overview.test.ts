@@ -1,0 +1,78 @@
+// Tests the change badge of the Dashboard: the debt change reads in the direction a reader expects.
+import { describe, expect, it } from "vitest";
+import { debtChange, debtDelta, deltaHtml } from "./overview";
+import { setLang } from "../../ui/texts";
+
+setLang("en");
+
+describe("debt change", () => {
+  it("shows a minus sign and the good (up) style when the debt fell", () => {
+    // debts are stored negative: -202 000 became -192 320
+    const badge = debtDelta(-192_320, -202_000);
+    expect(badge).toContain("−4.8");
+    expect(badge).not.toContain("+");
+    expect(badge).toContain("delta up");
+  });
+
+  it("shows a plus sign and the bad (down) style when the debt grew", () => {
+    const badge = debtDelta(-210_000, -200_000);
+    expect(badge).toContain("+5.0");
+    expect(badge).toContain("delta down");
+  });
+
+  it("shows nothing without a comparison value", () => {
+    expect(debtDelta(-100, null)).toBe("");
+  });
+
+  it("keeps a plain rise as good for assets", () => {
+    expect(deltaHtml(110, 100, true)).toContain("delta up");
+  });
+});
+
+describe("debt change in the Wealth table", () => {
+  it("reads a falling debt the same way as the Dashboard card", () => {
+    const c = debtChange(-192_320, -202_000);
+    expect(c.change).toBe(-9_680);
+    expect(c.good).toBe(true);
+    expect(debtDelta(-192_320, -202_000)).toContain(`${c.pct}</span>`);
+    expect(debtDelta(-192_320, -202_000)).toContain("delta up");
+  });
+
+  it("reads a growing debt as bad, with a plus sign", () => {
+    const c = debtChange(-210_000, -200_000);
+    expect(c.change).toBe(10_000);
+    expect(c.good).toBe(false);
+    expect(c.pct).toBe("+5.0%");
+    expect(debtDelta(-210_000, -200_000)).toContain("delta down");
+  });
+
+  it("adds up: mixed-sign debt rows sum to the change of the debt total", () => {
+    const rows: [number, number][] = [
+      [-800, -1000],
+      [300, 100],
+    ];
+    const total = debtChange(-500, -900);
+    const sum = rows.reduce((a, [now, before]) => a + debtChange(now, before).change, 0);
+    expect(sum).toBe(total.change);
+    expect(total.change).toBe(-400);
+  });
+
+  it("reads a balance that crosses zero by how far it moved", () => {
+    const c = debtChange(50, -100);
+    expect(c.change).toBe(-150);
+    expect(c.good).toBe(true);
+  });
+
+  it("reads a growing credit balance as good, not as a debt that grew", () => {
+    const c = debtChange(300, 100);
+    expect(c.change).toBe(-200);
+    expect(c.good).toBe(true);
+    expect(debtDelta(300, 100)).toContain("delta up");
+  });
+
+  it("gives an unchanged debt the same colour on the card and in the table", () => {
+    expect(debtChange(-100, -100).good).toBe(true);
+    expect(debtDelta(-100, -100)).toContain("0.0%");
+    expect(debtDelta(-100, -100)).toContain("delta up");
+  });
+});

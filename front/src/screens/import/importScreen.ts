@@ -35,7 +35,7 @@ import { stepper, STEP_LABEL, type ShellContext } from "../../ui/shell";
 import { fmt, plural, t, type TextKey } from "../../ui/texts";
 import { refocusShowMore, showMoreFoot } from "../../ui/showMore";
 import { showToast } from "../../ui/toast";
-import { ProfileEditor, type Role } from "./profileEditor";
+import { countOpenFiles, fileProblemText, ProfileEditor, type Role } from "./profileEditor";
 
 const ACCEPT = ".csv,.txt,.tsv,.xlsx,.xls,.xlsm";
 /** Rows (staged rows, groups) a table draws at first and adds per "Show more". */
@@ -219,13 +219,15 @@ export class ImportScreen {
     const ready = st.readyFiles();
     const imported = this.project.getSourceFiles();
     const profiles = new Map(this.project.getProfiles().map((p) => [p.id, p.name]));
+    const { unreadable, noProfile } = countOpenFiles(open);
     const todo =
       open.length > 0
         ? html`<div class="note warn todo">
             ${raw(icon("alert"))}
             <div>
               <b>${plural(open.length, "openTasksOne", "openTasks")}</b>
-              <div class="small">${fmt("filesTodo", { n: open.length })}</div>
+              ${raw(noProfile ? html`<div class="small">${fmt("filesTodo", { n: noProfile })}</div>` : "")}
+              ${raw(unreadable ? html`<div class="small">${plural(unreadable, "filesUnreadableOne", "filesUnreadable")}</div>` : "")}
             </div>
           </div>`
         : st.empty
@@ -244,6 +246,7 @@ export class ImportScreen {
               </div>
             </div>`;
     const status = (f: (typeof st.files)[number]) => {
+      if (fileProblemText(f.bytes)) return html`<span class="pill err">${t("profileReadError")}</span>`;
       if (f.profileId === "") return html`<span class="pill warn">${t("profileMissing")}</span>`;
       if (f.error) return html`<span class="pill err" title="${f.error}">${t("profileReadError")}</span>`;
       return html`<span class="pill ok">${raw(icon("check"))}${t(f.recognised ? "profileRecognised" : "profileChosen")}</span>`;
@@ -258,10 +261,11 @@ export class ImportScreen {
           f.already > 0 ? fmt("alreadyRows", { n: f.already }) : "",
           f.problems.length > 0 ? fmt("problemRows", { n: f.problems.length }) : "",
         ].filter(Boolean);
+        const problem = fileProblemText(f.bytes);
         return html`<tr class="${needs ? "needs" : ""}" data-find="${find(f.name, f.profileId)}" data-rank="-1">
           <td>
             <span class="mono">${f.name}</span
-            >${raw(extra.length ? html`<div class="small muted">${extra.join(" · ")}</div>` : "")}${raw(rowCutWarning(f.cut))}
+            >${raw(extra.length ? html`<div class="small muted">${extra.join(" · ")}</div>` : "")}${raw(problem ? html`<div class="small bad-text">${problem}</div>` : "")}${raw(rowCutWarning(f.cut))}
           </td>
           <td class="${f.profileId ? "" : "muted"}">${f.profileId ? (profiles.get(f.profileId) ?? f.profileId) : t("notRecognised")}</td>
           <td class="num ${f.profileId ? "" : "muted"}">${f.profileId && !f.error ? formatCount(f.rows.length) : ""}</td>
@@ -399,8 +403,9 @@ export class ImportScreen {
     if (this.editor?.key !== key) {
       this.editor = { key, ed: new ProfileEditor(this.project, f.name, f.bytes, f.profileId) };
     }
-    const pill =
-      f.profileId === ""
+    const pill = fileProblemText(f.bytes)
+      ? html`<span class="pill err">${t("profileReadError")}</span>`
+      : f.profileId === ""
         ? html`<span class="pill warn">${t("profileMissing")}</span>`
         : html`<span class="pill ok">${raw(icon("check"))}${t(f.recognised ? "profileRecognised" : "profileChosen")}</span>`;
     const p = this.project;

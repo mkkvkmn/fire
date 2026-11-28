@@ -44,7 +44,8 @@ function open(body: string, okLabel: string, danger: boolean): Promise<string | 
       finish(null);
     });
     d.showModal();
-    (input ?? d.querySelector<HTMLButtonElement>('[data-d="ok"]'))?.focus();
+    // A destructive question starts on Cancel, so Enter never removes work by accident.
+    (input ?? d.querySelector<HTMLButtonElement>(danger ? '[data-d="cancel"]' : '[data-d="ok"]'))?.focus();
   });
 }
 
