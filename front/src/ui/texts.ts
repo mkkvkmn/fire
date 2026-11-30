@@ -14,6 +14,7 @@ const fi = {
   saveAs: "Tallenna nimellä",
   saveNoPermission:
     "Selain ei antanut lupaa tallentaa tiedostoon {file}. Paina Tallenna uudelleen ja valitse tiedosto, johon tallennetaan.",
+  openAgain: "Selain ei antanut avata tiedostoa suoraan. Paina Avaa projekti uudelleen ja valitse tiedosto.",
   download: "Lataa kopio",
   closeProject: "Sulje projekti",
 
@@ -1051,6 +1052,7 @@ const en: Catalog = {
   save: "Save",
   saveAs: "Save as",
   saveNoPermission: "The browser did not allow saving to {file}. Press Save again and choose the file to save to.",
+  openAgain: "The browser did not allow opening the file directly. Press Open project again and choose the file.",
   download: "Download a copy",
   closeProject: "Close project",
 

@@ -11,6 +11,7 @@ import { Project, ProjectFileError } from "../storage/project";
 import {
   canSaveInPlace,
   downloadFile,
+  OpenAgainError,
   pickProjectFile,
   projectFileName,
   rememberedHandle,
@@ -21,7 +22,7 @@ import {
   markWriteBlocked,
 } from "../storage/projectFile";
 import { loadSqlJs } from "../storage/sqljs";
-import { fmt } from "../ui/texts";
+import { fmt, t } from "../ui/texts";
 import { RESERVED_PATHS } from "../engine/reserved";
 import { withPaths } from "../engine/categories";
 import { clearWorkingCopy, loadWorkingCopy, saveWorkingCopy } from "../storage/workingCopy";
@@ -145,7 +146,12 @@ export class Session {
 
   open(): Promise<void> {
     return this.run(async () => {
-      const picked = await pickProjectFile();
+      let picked: Awaited<ReturnType<typeof pickProjectFile>>;
+      try {
+        picked = await pickProjectFile();
+      } catch (e) {
+        throw e instanceof OpenAgainError ? new Error(t("openAgain")) : e;
+      }
       if (!picked) return;
       const p = openProjectFile(await this.sql(), picked.bytes, picked.name);
       this.replace(p, picked.name, picked.handle, false);

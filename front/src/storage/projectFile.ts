@@ -62,25 +62,53 @@ function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === "AbortError";
 }
 
+/** The browser blocked opening the file, and the click that asked is used up: the next click opens
+ * the plain file dialog (the blocked flag is set). */
+export class OpenAgainError extends Error {
+  constructor() {
+    super("the browser blocked the file picker, the next open uses the plain file dialog");
+  }
+}
+
+/** The plain file dialog needs a fresh click. Where the browser does not say, assume it has one. */
+function hasUserActivation(): boolean {
+  return navigator.userActivation?.isActive !== false;
+}
+
+/** Reads the file behind a handle the picker returned. Null when the browser refuses the read (the
+ * Claude app's pane hands out the handle, then answers getFile() with a denied error). */
+async function readPicked(handle: FileSystemFileHandle): Promise<OpenedFile | null> {
+  try {
+    const file = await handle.getFile();
+    return { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), handle };
+  } catch (e) {
+    if (isDenied(e)) return null;
+    throw e;
+  }
+}
+
 /** Asks the user for a project file. Null when they cancel. */
 export async function pickProjectFile(): Promise<OpenedFile | null> {
   if (canSaveInPlace()) {
     const asked = performance.now();
+    let refused = false;
     try {
       const [handle] = await (window as unknown as PickerWindow).showOpenFilePicker!({ types: PICKER_TYPES, multiple: false });
       if (!handle) return null;
-      const file = await handle.getFile();
-      return {
-        name: file.name,
-        bytes: new Uint8Array(await file.arrayBuffer()),
-        handle,
-      };
+      const opened = await readPicked(handle);
+      if (opened) return opened;
+      refused = true;
     } catch (e) {
       if (!isAbort(e)) throw e;
       // A person cannot cancel a dialog this fast: the browser refused to show it (the Claude app's
       // pane does). Remember that, and use the plain file dialog now and from now on.
       if (performance.now() - asked > PICKER_REFUSED_MS) return null;
+      refused = true;
+    }
+    if (refused) {
       markWriteBlocked();
+      // the picker may have used up the click, and a file input cannot open without one
+      if (!hasUserActivation()) throw new OpenAgainError();
     }
   }
   const file = await pickWithInput(`${EXTENSION},.sqlite`, false).then((f) => f[0] ?? null);

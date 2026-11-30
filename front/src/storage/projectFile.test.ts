@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canSaveInPlace,
+  OpenAgainError,
   markWriteBlocked,
   pickProjectFile,
   projectFileName,
@@ -150,6 +151,36 @@ describe("opening a project file", () => {
     const doc = browser({ inputFiles: [file] });
     expect((await pickProjectFile())?.handle).toBeNull();
     expect(doc.inputs).toHaveLength(1);
+  });
+
+  it("uses the plain file dialog when the browser hands out a handle but refuses to read it", async () => {
+    const handle = fakeHandle("koti.fire.sqlite", [1]);
+    handle.getFile = async () => Promise.reject(new DOMException("not allowed here", "NotAllowedError"));
+    const file = new File([new Uint8Array([9])], "koti.fire.sqlite");
+    const doc = browser({ open: async () => [handle], save: async () => null, inputFiles: [file] });
+    const opened = await pickProjectFile();
+    expect([...opened!.bytes]).toEqual([9]);
+    expect(opened?.handle).toBeNull();
+    expect(doc.inputs).toHaveLength(1);
+    expect(storage.map.get(BLOCKED_KEY)).toBe("1");
+  });
+
+  it("asks for another click when the refused read used up the click", async () => {
+    const handle = fakeHandle("koti.fire.sqlite", [1]);
+    handle.getFile = async () => Promise.reject(new DOMException("not allowed here", "SecurityError"));
+    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+    const doc = browser({ open: async () => [handle], save: async () => null, inputFiles: [] });
+    await expect(pickProjectFile()).rejects.toBeInstanceOf(OpenAgainError);
+    expect(doc.inputs).toEqual([]);
+    expect(storage.map.get(BLOCKED_KEY)).toBe("1");
+  });
+
+  it("passes on other read errors", async () => {
+    const handle = fakeHandle("koti.fire.sqlite", [1]);
+    handle.getFile = async () => Promise.reject(new Error("disk gone"));
+    browser({ open: async () => [handle], save: async () => null });
+    await expect(pickProjectFile()).rejects.toThrow("disk gone");
+    expect(storage.map.has(BLOCKED_KEY)).toBe(false);
   });
 
   it("passes on other picker errors", async () => {
