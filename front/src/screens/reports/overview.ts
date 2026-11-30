@@ -87,10 +87,21 @@ function buckets(p: Period, grain: Grain): Bucket[] {
  */
 export const SMALL_BASE = 1;
 
-/** Change as a percentage of |before|: "+6.2%" (en), "+6,2 %" (fi); empty under SMALL_BASE. */
+/**
+ * The largest change percentage shown. A rise from 5 € to 12 500 € would read +249 900 %, which is
+ * noise: the euro change beside it carries the real size. Bigger changes show as +999 % (or -999 %).
+ */
+const PCT_CAP = 9.99;
+
+/**
+ * Change as a percentage of |before|: "+6.2%" (en), "+6,2 %" (fi); empty under SMALL_BASE. A change
+ * that would show as more than 999.0 % after rounding to one decimal shows as the cap with no decimal.
+ */
 export function pctChange(now: number, before: number): string {
   if (Math.abs(before) < SMALL_BASE) return "";
-  return pct((now - before) / Math.abs(before), 1, true);
+  const ratio = (now - before) / Math.abs(before);
+  if (Math.round(Math.abs(ratio) * 1000) / 10 > PCT_CAP * 100) return pct(Math.sign(ratio) * PCT_CAP, 0, true);
+  return pct(ratio, 1, true);
 }
 
 /** The change badge: green ("up") when the change is the good direction, red ("down") when not. */

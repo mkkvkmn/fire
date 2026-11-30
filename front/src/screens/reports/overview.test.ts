@@ -91,4 +91,33 @@ describe("percentage of a change", () => {
     expect(pctChange(2, 1)).toBe("+100.0%");
     expect(pctChange(-90, -100)).toBe("+10.0%");
   });
+
+  it("keeps one decimal up to 999.0 % and caps above it", () => {
+    expect(pctChange(1099, 100)).toBe("+999.0%"); // exactly 999.0 %: at the cap, unchanged
+    expect(pctChange(1099.04, 100)).toBe("+999.0%"); // 999.04 % still rounds to 999.0
+    expect(pctChange(1000, 100)).toBe("+900.0%");
+  });
+
+  it("caps a change over +999 % with no decimal and no extra mark", () => {
+    expect(pctChange(1099.06, 100)).toBe("+999%"); // 999.06 % would round to 999.1
+    expect(pctChange(1099.5, 100)).toBe("+999%"); // would round to 999.5
+    expect(pctChange(12_500, 5)).toBe("+999%");
+  });
+
+  it("caps a change under -999 % with the minus sign", () => {
+    // a balance of 100 that fell to -1 000 is -1 100 %
+    expect(pctChange(-1000, 100)).toBe("−999%");
+    expect(pctChange(-899, 100)).toBe("−999.0%");
+  });
+
+  it("caps in Finnish too", () => {
+    setLang("fi");
+    try {
+      expect(pctChange(12_500, 5)).toContain("+999 %");
+      expect(pctChange(-1000, 100)).toContain("−999 %");
+      expect(pctChange(1099, 100)).toContain("+999,0");
+    } finally {
+      setLang("en");
+    }
+  });
 });
