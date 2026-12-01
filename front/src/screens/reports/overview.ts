@@ -508,19 +508,10 @@ export class OverviewScreen {
   // ---- TARKEMPI ANALYYSI: Tulot & menot
 
   private flowsPanel(m: Model, p: Period): string {
-    const months = monthsBetween(p.from, p.to).length;
-    const grain = this.grain ?? (months > 36 ? "year" : months > 18 ? "quarter" : "month");
+    const grain = this.grainFor(p);
     const bs = buckets(p, grain);
     const pills = (["all", "tulot", "menot", "osingot"] as FlowTab[])
       .map((x) => tabButton({ data: "flowtab", id: x, selected: this.flowTab === x, label: t(x === "all" ? "summaryTitle" : x) }))
-      .join("");
-    const seg = (["month", "quarter", "year"] as Grain[])
-      .map(
-        (g) =>
-          html`<button type="button" class="${g === grain ? "on" : ""}" data-grain="${g}" title="${t(GRAIN_HELP[g])}">
-            ${t(GRAIN_LABEL[g])}
-          </button>`,
-      )
       .join("");
     // a picked column focuses the table on its months; the table's numbers open the rows
     if (this.focus && !bs.some((b) => b.period.from === this.focus!.from && b.period.to === this.focus!.to)) this.focus = null;
@@ -588,10 +579,32 @@ export class OverviewScreen {
         <div class="tabs pills" role="tablist">${raw(pills)}</div>
         ${raw(rowChip)}
         <span class="grow"></span>
-        <div class="seg sm">${raw(seg)}</div>
+        ${raw(this.grainSwitch(grain))}
       </div>
       ${raw(chart)}
       <div class="table-wrap analysis-table">${raw(table)}</div>`;
+  }
+
+  /** The column size of the charts: the one chosen, else by the length of the period (months up to 18, quarters up to 36, then years). */
+  private grainFor(p: Period): Grain {
+    const months = monthsBetween(p.from, p.to).length;
+    return this.grain ?? (months > 36 ? "year" : months > 18 ? "quarter" : "month");
+  }
+
+  /** The Kk, 3kk, Vuosi choice: one choice for Tulot & menot and Varallisuus. */
+  private grainSwitch(grain: Grain): string {
+    return html`<div class="seg sm">
+      ${raw(
+        (["month", "quarter", "year"] as Grain[])
+          .map(
+            (g) =>
+              html`<button type="button" class="${g === grain ? "on" : ""}" data-grain="${g}" title="${t(GRAIN_HELP[g])}">
+                ${t(GRAIN_LABEL[g])}
+              </button>`,
+          )
+          .join(""),
+      )}
+    </div>`;
   }
 
   /** Focuses the table on a chart column; the same column again clears it. */
@@ -599,8 +612,7 @@ export class OverviewScreen {
     const m = this.state.model();
     const p = this.state.period();
     if (!m || !p) return;
-    const months = monthsBetween(p.from, p.to).length;
-    const b = buckets(p, this.grain ?? (months > 36 ? "year" : months > 18 ? "quarter" : "month"))[i];
+    const b = buckets(p, this.grainFor(p))[i];
     if (!b) return;
     const same = this.focus?.from === b.period.from && this.focus?.to === b.period.to;
     this.focus = same ? null : b.period;
@@ -779,7 +791,15 @@ export class OverviewScreen {
   private wealthPanel(m: Model, p: Period): string {
     const snap = snapshotMonth(m, p) ?? p.to;
     const before = this.vs() === "none" ? null : addMonths(snap, -12);
-    const months = monthsBetween(p.from, p.to);
+    // a balance is a level, not a sum: a quarter or a year shows the balance at its last month with data
+    const grain = this.grainFor(p);
+    const bs = buckets(p, grain);
+    const months = bs.map(
+      (b) =>
+        monthsBetween(b.period.from, b.period.to)
+          .reverse()
+          .find((mo) => m.hasData(mo)) ?? b.period.to,
+    );
     const has = months.map((mo) => m.hasData(mo));
     const pills = (["all", "varat", "velat"] as WealthTab[])
       .map((x) => tabButton({ data: "wealthtab", id: x, selected: this.wealthTab === x, label: t(x === "all" ? "summaryTitle" : x) }))
@@ -787,8 +807,9 @@ export class OverviewScreen {
     const at = (mo: string, f: RowFilter) =>
       JSON.stringify({ filter: { classes: ["varat", "velat"], ...f }, period: { from: mo, to: mo } });
     const base = {
-      categories: months.map((mo) => mmyyyy(mo)),
-      axis: months.map((mo) => `${mo.slice(5, 7)}/${mo.slice(2, 4)}`),
+      // a quarter or a year names the month its balance is from
+      categories: bs.map((b, i) => (grain === "month" ? b.label : `${b.label} (${mmyyyy(months[i]!)})`)),
+      axis: bs.map((b) => b.axis),
       width: 1000,
       format: (v: number) => eur(v),
     };
@@ -806,7 +827,7 @@ export class OverviewScreen {
     if (this.wealthTab === "all") {
       chart = renderChart({
         ...base,
-        title: t("chartWealthAll"),
+        title: t(grain === "month" ? "chartWealthAll" : "chartWealthAllEnd"),
         stackTotals: { varat: t("varatTotal") },
         series: [
           { name: t("sijoitukset"), role: "sij", kind: "bar", stack: "varat", values: inv },
@@ -860,7 +881,7 @@ export class OverviewScreen {
         });
       chart = renderChart({
         ...base,
-        title: fmt("chartBalanceOne", { name: t(cls) }),
+        title: fmt(grain === "month" ? "chartBalanceOne" : "chartBalanceOneEnd", { name: t(cls) }),
         stackTotals: { varat: t("varatTotal") },
         series,
         drill: (i, s) => (has[i] && s.role !== "vrt" ? at(months[i]!, { class: cls }) : null),
@@ -868,7 +889,8 @@ export class OverviewScreen {
     }
     return html`<div class="card-bar">
         <div class="tabs pills" role="tablist">${raw(pills)}</div>
-        <span class="grow"></span><span class="small muted">${t("balanceAtMonthEnd")}</span>
+        <span class="grow"></span><span class="small muted">${t(grain === "month" ? "balanceAtMonthEnd" : "balanceAtPeriodEnd")}</span>
+        ${raw(this.grainSwitch(grain))}
       </div>
       ${raw(chart)}
       <div class="table-wrap analysis-table">${raw(this.balanceTable(m, snap, before))}</div>`;
