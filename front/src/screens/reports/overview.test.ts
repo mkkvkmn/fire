@@ -1,6 +1,10 @@
 // Tests the change badge of the Dashboard: the debt change reads in the direction a reader expects.
 import { describe, expect, it } from "vitest";
-import { debtChange, debtDelta, deltaHtml, pctChange, SMALL_BASE } from "./overview";
+import { flowTree, FLOWS } from "../../analytics/flows";
+import { avg12, Model } from "../../analytics/measures";
+import { monthsBetween } from "../../analytics/period";
+import { runSample } from "../../engine/testing/sampleData";
+import { debtChange, debtDelta, deltaHtml, flowValues, pctChange, SMALL_BASE } from "./overview";
 import { setLang } from "../../ui/texts";
 
 setLang("en");
@@ -119,5 +123,33 @@ describe("percentage of a change", () => {
     } finally {
       setLang("en");
     }
+  });
+});
+
+describe("the flow chart narrowed to one line of the table", () => {
+  const m = new Model(runSample().ledger, "mkk");
+  const year = { from: "2024-01", to: "2024-12" };
+  const months = monthsBetween(year.from, year.to).map((x) => ({ from: x, to: x }));
+  const spec = FLOWS.menot;
+  /** A line's own filter, as the table gives it to the chart: without the flow's base. */
+  const own = (f: object) => Object.fromEntries(Object.entries(f).filter(([k]) => !(k in spec.base)));
+
+  it("draws the months of that line: they add up to the line's amount in the table", () => {
+    // the lines and the lines under them
+    const top = flowTree(m, "menot", year).filter((n) => !n.inactive);
+    const lines = [...top, ...top.flatMap((n) => n.children.filter((c) => !c.inactive))];
+    expect(lines.length).toBeGreaterThan(1);
+    for (const n of lines) {
+      const v = flowValues(m, months, spec.measure, own(n.filter));
+      expect(v.now.reduce((a, b) => a + b, 0)).toBeCloseTo(n.amount, 6);
+      expect(v.avg.at(-1)).toBeCloseTo(avg12(m, "2024-12", spec.measure, own(n.filter))!, 6);
+    }
+  });
+
+  it("is a part of the whole: every month's lines add up to the month's total", () => {
+    const lines = flowTree(m, "menot", year);
+    const all = flowValues(m, months, spec.measure).now;
+    const parts = lines.map((n) => flowValues(m, months, spec.measure, own(n.filter)).now);
+    months.forEach((_, i) => expect(parts.reduce((a, p) => a + p[i]!, 0)).toBeCloseTo(all[i]!, 6));
   });
 });

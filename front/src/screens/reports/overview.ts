@@ -101,6 +101,14 @@ function legacyFire(): Partial<FireForm> | null {
 /** `2024-12` as `12/2024`. */
 const mmyyyy = (m: string) => `${m.slice(5, 7)}/${m.slice(0, 4)}`;
 
+/**
+ * What the Tulot, Menot and Osingot chart draws per column: the measure, and its 12-month average at
+ * the column's last month. `f` narrows both to one line of the table (a category or a subcategory).
+ */
+export function flowValues(m: Model, periods: Period[], measure: Measure, f?: RowFilter): { now: number[]; avg: (number | null)[] } {
+  return { now: periods.map((p) => measure(m, p, f)), avg: periods.map((p) => avg12(m, p.to, measure, f)) };
+}
+
 function buckets(p: Period, grain: Grain): Bucket[] {
   const out = new Map<string, Bucket>();
   for (const m of monthsBetween(p.from, p.to)) {
@@ -200,6 +208,10 @@ export class OverviewScreen {
   private focus: Period | null = null;
   /** What the top-left cell of the Tulot & menot table shows: the focus chip or a hint. */
   private tableLead = "";
+  /** A line of the Tulot, Menot or Osingot table picked to be the only thing the chart shows. */
+  private rowPick: { kind: FlowKind; key: string; label: string; filter: RowFilter } | null = null;
+  /** The lines of the table drawn last, by key: what a click on a line's name picks. */
+  private rowLines = new Map<string, { label: string; filter: RowFilter }>();
   private readonly picker: PeriodPicker;
 
   constructor(
@@ -520,6 +532,14 @@ export class OverviewScreen {
           ${fmt("focusChip", { p: periodName(this.focus.from, this.focus.to) })} ${raw(icon("x"))}
         </button>`
       : html`<span class="muted small focus-hint">${t("focusHint")}</span>`;
+    // a line picked in the table belongs to its tab: another tab has other lines
+    if (this.rowPick && this.rowPick.kind !== this.flowTab) this.rowPick = null;
+    const rp = this.rowPick;
+    const rowChip = rp
+      ? html`<button type="button" class="pill accent chip row-chip" data-rowclear title="${t("rowPickClear")}">
+          ${fmt("rowPickChip", { name: rp.label })} ${raw(icon("x"))}
+        </button>`
+      : "";
     let chart: string;
     let table: string;
     if (this.flowTab === "all") {
@@ -541,15 +561,23 @@ export class OverviewScreen {
     } else {
       const kind = this.flowTab as FlowKind;
       const spec = FLOWS[kind];
+      // the whole flow, or only the line picked in the table
+      const name = rp ? rp.label : t(kind);
+      const v = flowValues(
+        m,
+        bs.map((b) => b.period),
+        spec.measure,
+        rp?.filter,
+      );
       chart = renderChart({
-        title: fmt("chartFlowOne", { name: t(kind) }),
+        title: fmt("chartFlowOne", { name: rp ? `${t(kind)}: ${rp.label}` : t(kind) }),
         categories: bs.map((b) => b.label),
         axis: bs.map((b) => b.axis),
         width: 1000,
         series: [
-          { name: t(kind), role: kind === "menot" ? "menot" : "tulot", kind: "bar", values: bs.map((b) => spec.measure(m, b.period)) },
-          ...this.compareSeries(m, bs, t(kind), spec.measure, "bar"),
-          { name: t("avg12Long"), role: "net", kind: "line", values: bs.map((b) => avg12(m, b.period.to, spec.measure)) },
+          { name, role: kind === "menot" ? "menot" : "tulot", kind: "bar", values: v.now },
+          ...this.compareSeries(m, bs, name, spec.measure, "bar", rp?.filter),
+          { name: t("avg12Long"), role: "net", kind: "line", values: v.avg },
         ],
         format: (v) => eur(v),
         pick: { selected: picked },
@@ -558,6 +586,7 @@ export class OverviewScreen {
     }
     return html`<div class="card-bar">
         <div class="tabs pills" role="tablist">${raw(pills)}</div>
+        ${raw(rowChip)}
         <span class="grow"></span>
         <div class="seg sm">${raw(seg)}</div>
       </div>
@@ -579,11 +608,11 @@ export class OverviewScreen {
   }
 
   /** The chosen comparison as a chart series: a grey bar (or dashed line) per bucket. */
-  private compareSeries(m: Model, bs: Bucket[], name: string, measure: Measure, kind: "bar" | "line"): Series[] {
+  private compareSeries(m: Model, bs: Bucket[], name: string, measure: Measure, kind: "bar" | "line", f?: RowFilter): Series[] {
     const vs = this.vs();
     if (vs === "none") return [];
     const tm = this.state.targetModel()!;
-    const values = bs.map((b) => (vs === "target" ? measure(tm, b.period) : measure(m, shiftPeriod(b.period, -12))));
+    const values = bs.map((b) => (vs === "target" ? measure(tm, b.period, f) : measure(m, shiftPeriod(b.period, -12), f)));
     return [{ name: fmt(vs === "target" ? "seriesTarget" : "seriesPrevYear", { name }), role: "vrt", kind, dash: kind === "line", values }];
   }
 
@@ -689,6 +718,7 @@ export class OverviewScreen {
     const total = spec.measure(m, p);
     const goodUp = kind !== "menot";
     const rows: string[] = [];
+    this.rowLines.clear();
     const walk = (list: FlowNode[], depth: number, path: string) => {
       for (const n of list) {
         const key = `${kind}${path}/${n.label}`;
@@ -708,9 +738,23 @@ export class OverviewScreen {
           : html`<span class="exp-ph"></span>`;
         const share = total === 0 ? null : n.amount / total;
         const own = Object.fromEntries(Object.entries(n.filter).filter(([k]) => !(k in spec.base))) as RowFilter;
+        // the name shows the line alone in the chart: "asuminen", or "asuminen › sähkö" for a line under another
+        const label = [...path.split("/").filter(Boolean), n.label || t("unnamed")].join(" › ");
+        this.rowLines.set(key, { label, filter: own });
+        const on = this.rowPick?.key === key;
         rows.push(
-          html`<tr class="${depth > 0 ? "sub" : ""} depth-${depth}">
-            <td>${raw(exp)}<span>${n.label || t("unnamed")}</span></td>
+          html`<tr class="${depth > 0 ? "sub" : ""} depth-${depth} ${on ? "picked" : ""}">
+            <td>
+              ${raw(exp)}<button
+                type="button"
+                class="row-pick"
+                data-rowpick="${key}"
+                aria-pressed="${String(on)}"
+                title="${t(on ? "rowPickClear" : "rowPickTitle")}"
+              >
+                ${n.label || t("unnamed")}
+              </button>
+            </td>
             ${raw(this.flowCells(m, p, spec.measure, own, n.amount, share, goodUp, n.filter))}
           </tr>`,
         );
@@ -1141,6 +1185,21 @@ export class OverviewScreen {
     }
     const b = el.closest<HTMLButtonElement>("button");
     if (!b) return;
+    if (b.dataset.rowclear !== undefined || b.dataset.rowpick !== undefined) {
+      // the name of a table line: the chart shows that line alone; the same name, or the chip, shows all again
+      const key = b.dataset.rowpick;
+      const line = key === undefined ? undefined : this.rowLines.get(key);
+      this.rowPick =
+        line && key !== undefined && this.rowPick?.key !== key && this.flowTab !== "all"
+          ? { kind: this.flowTab, key, label: line.label, filter: line.filter }
+          : null;
+      this.render();
+      // the page was drawn again: the focus goes back to the name, or to the tab strip when the chip is gone
+      const back =
+        key === undefined ? null : [...this.root.querySelectorAll<HTMLElement>("[data-rowpick]")].find((x) => x.dataset.rowpick === key);
+      (back ?? this.root.querySelector<HTMLElement>('[data-flowtab][aria-selected="true"]'))?.focus();
+      return;
+    }
     if (b.dataset.focusclear !== undefined) {
       this.focus = null;
       this.render();
