@@ -285,7 +285,7 @@ export class ImportScreen {
               f.profileId && !f.error
                 ? html`${plural(f.rows.length, "fileNewRowsOne", "fileNewRows", { n: formatCount(f.rows.length) })}${raw(
                     f.already > 0 ? html`<div class="small muted">${fmt("fileOldRows", { n: formatCount(f.already) })}</div>` : "",
-                  )}`
+                  )}${raw(f.overlap > 0 ? html`<div class="small muted">${fmt("fileDupRows", { n: formatCount(f.overlap) })}</div>` : "")}`
                 : "",
             )}
           </td>
@@ -534,10 +534,11 @@ export class ImportScreen {
     const unreadBody = raw(fmt(unread === 1 ? "filesUnreadBodyOne" : "filesUnreadBody", { link: filesLink }));
     // what the files hold, in one sentence whose numbers add up: new rows, rows the project has, broken rows
     const staged = this.flow.stagedCounts();
-    const total = staged.fresh + staged.already + staged.unreadable;
+    const total = staged.fresh + staged.already + staged.overlap + staged.unreadable;
     const parts = [
       staged.fresh ? plural(staged.fresh, "classifyPartNewOne", "classifyPartNew", { n: formatCount(staged.fresh) }) : "",
       staged.already ? plural(staged.already, "classifyPartOldOne", "classifyPartOld", { n: formatCount(staged.already) }) : "",
+      staged.overlap ? plural(staged.overlap, "classifyPartDupOne", "classifyPartDup", { n: formatCount(staged.overlap) }) : "",
       staged.unreadable ? plural(staged.unreadable, "classifyPartBadOne", "classifyPartBad", { n: formatCount(staged.unreadable) }) : "",
     ].filter(Boolean);
     const listed = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} ${t("classifyAnd")} ${parts[parts.length - 1]}` : (parts[0] ?? "");
@@ -574,7 +575,7 @@ export class ImportScreen {
                 <div class="small">${unreadBody}</div>
               </div>
             </div>`
-          : staged.fresh + staged.unreadable + staged.already === 0
+          : staged.fresh + staged.unreadable + staged.already + staged.overlap === 0
             ? html`<div class="note todo">
                 ${raw(icon("info"))}
                 <div>

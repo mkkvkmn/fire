@@ -321,14 +321,17 @@ export class Session {
     });
   }
 
-  /** Applies a change to the project, marks it unsaved and updates the working copy. */
-  change<T>(fn: (p: Project) => T): T | undefined {
+  /**
+   * Applies a change to the project, marks it unsaved and updates the working copy. `markDirty` false:
+   * the change goes into the data (and the working copy) but asks for no save; the next real save writes it.
+   */
+  change<T>(fn: (p: Project) => T, markDirty = true): T | undefined {
     const p = this.state.project;
     if (!p) return undefined;
     try {
       const out = fn(p);
       this.set({
-        dirty: !this.state.sample,
+        dirty: this.state.dirty || (markDirty && !this.state.sample),
         error: "",
         revision: this.state.revision + 1,
       });

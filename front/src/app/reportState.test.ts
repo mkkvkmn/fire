@@ -20,10 +20,11 @@ function fakeSession(reportView: unknown = null) {
   const settings: Record<string, unknown> = { reportView };
   const project = { getSettings: () => settings, setSettings: (patch: Record<string, unknown>) => void Object.assign(settings, patch) };
   const session = {
-    state: { project, revision: 1 },
+    state: { project, revision: 1, dirty: false },
     changes: 0,
-    change(fn: (p: typeof project) => void) {
+    change(fn: (p: typeof project) => void, markDirty = true) {
       fn(project);
+      if (markDirty) session.state.dirty = true;
       session.state.revision++;
       session.changes++;
     },
@@ -113,5 +114,23 @@ describe("report state across projects", () => {
     state.projectChanged(true);
     expect(state.filters.preset).toBe("thisYear");
     expect(state.filters.vs).toBe("prevYear");
+  });
+
+  it("writes the view into the project without marking it unsaved", () => {
+    const { session, settings } = fakeSession();
+    const state = new ReportState(session as unknown as Session);
+    state.set({ owner: "Ada", preset: "all" });
+    expect(session.state.dirty).toBe(false);
+    expect(settings.reportView).toMatchObject({ owner: "Ada", preset: "all" });
+  });
+
+  it("uses the defaults for a stored view of the wrong shape, and does not throw", () => {
+    for (const broken of [{ owner: "Ada", preset: "all", vs: "none" }, 5, "text", { owner: 3, preset: "all", custom: 7 }]) {
+      const { session } = fakeSession(broken);
+      const state = new ReportState(session as unknown as Session);
+      expect(() => state.projectChanged(true)).not.toThrow();
+      expect(() => state.set({ vs: "target" })).not.toThrow();
+      expect(state.filters.custom).toEqual({ from: "", to: "" });
+    }
   });
 });

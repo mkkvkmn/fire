@@ -257,7 +257,7 @@ export class ImportFlow {
    * The rows of the files that are read: new rows that can be imported, new rows whose date or amount
    * does not read (they reach no report), and rows the project already has.
    */
-  stagedCounts(): { files: number; fresh: number; unreadable: number; already: number } {
+  stagedCounts(): { files: number; fresh: number; unreadable: number; already: number; overlap: number } {
     const files = this.staging.readyFiles();
     const unreadable = files.reduce((n, f) => n + f.problems.length, 0);
     return {
@@ -265,6 +265,7 @@ export class ImportFlow {
       fresh: files.reduce((n, f) => n + f.rows.length, 0) - unreadable,
       unreadable,
       already: files.reduce((n, f) => n + f.already, 0),
+      overlap: files.reduce((n, f) => n + f.overlap, 0),
     };
   }
 

@@ -66,18 +66,35 @@ export class ReportState {
    */
   projectChanged(fresh: boolean): void {
     if (fresh) this.drill = null;
-    const v = this.session.state?.project?.getSettings().reportView ?? null;
+    const v = this.normalised(this.session.state?.project?.getSettings().reportView);
     const view = v
       ? {
           owner: v.owner,
           preset: (PRESETS as string[]).includes(v.preset) ? (v.preset as Preset) : this.filters.preset,
-          custom: { ...v.custom },
+          custom: v.custom,
           vs: VS.find((x) => x === v.vs) ?? this.filters.vs,
         }
       : fresh
         ? { owner: "", preset: this.filters.preset, custom: { from: "", to: "" }, vs: this.filters.vs }
         : null;
     if (view && !sameView(view, this.filters)) this.apply(view, false);
+  }
+
+  /**
+   * The view as the file holds it, or null when there is none. The file is only parsed, not checked,
+   * so each part that has the wrong type becomes its default (the owner "", an empty custom period).
+   */
+  private normalised(v: unknown): View | null {
+    if (!v || typeof v !== "object") return null;
+    const o = v as Record<string, unknown>;
+    const c = o.custom && typeof o.custom === "object" ? (o.custom as Record<string, unknown>) : {};
+    const str = (x: unknown) => (typeof x === "string" ? x : "");
+    return {
+      owner: str(o.owner),
+      preset: str(o.preset),
+      custom: { from: str(c.from), to: str(c.to) },
+      vs: str(o.vs),
+    };
   }
 
   /** Another project opened: as projectChanged(true). */
@@ -95,7 +112,7 @@ export class ReportState {
 
   /**
    * Takes the new filters, keeps them in this browser and tells the screens. `store`: a new member,
-   * period or comparison is also written to the project (which then has unsaved changes, like any setting).
+   * period or comparison is also written to the project, but does not mark it unsaved: the next save writes it.
    */
   private apply(patch: Partial<ReportFilters>, store: boolean): void {
     this.filters = { ...this.filters, ...patch };
@@ -106,10 +123,11 @@ export class ReportState {
     }
     const { owner, preset, custom, vs } = this.filters;
     const project = this.session.state?.project;
-    const stored = project?.getSettings().reportView ?? null;
+    const stored = this.normalised(project?.getSettings().reportView);
     if (store && project && !(stored && sameView(stored, this.filters))) {
       const before = this.session.state.revision;
-      this.session.change((p) => p.setSettings({ reportView: { owner, preset, custom: { ...custom }, vs } }));
+      // looking at a report is no edit: the view goes into the data without asking for a save
+      this.session.change((p) => p.setSettings({ reportView: { owner, preset, custom: { ...custom }, vs } }), false);
       // the rows did not change: the model built for them stays
       const now = this.session.state.revision;
       if (this.cache?.revision === before) this.cache.revision = now;

@@ -23,6 +23,8 @@ export interface StagedFile {
   already: number;
   /** Those rows, with the ids the project has them under: Luokittelu lists them beside the new ones. */
   alreadyRows: SourceRow[];
+  /** Rows an earlier staged file has too (not the project): the first file brings them, this one skips them. */
+  overlap: number;
   problems: RowProblem[];
   /** Rows kept and dropped when the file is over the row limit, null otherwise. */
   cut: { kept: number; dropped: number } | null;
@@ -82,6 +84,7 @@ export class Staging {
         rows: [],
         already: 0,
         alreadyRows: [],
+        overlap: 0,
         problems: [],
         cut: null,
         error: "",
@@ -120,10 +123,13 @@ export class Staging {
     this.readFor = project.rowsVersion;
     const profiles = new Map(project.getProfiles().map((p) => [p.id, p]));
     const counts = project.hashCounts();
+    // what the project alone has: a row an earlier staged file brings is not "already in the project"
+    const inProject = project.hashCounts();
     for (const f of this.files) {
       f.rows = [];
       f.already = 0;
       f.alreadyRows = [];
+      f.overlap = 0;
       f.problems = [];
       f.cut = null;
       f.error = "";
@@ -134,8 +140,9 @@ export class Staging {
         f.cut = table.cut ?? null;
         const res = readSourceRows(f.name, table, profile, counts);
         f.rows = res.rows;
-        f.already = res.alreadyImported.length;
-        f.alreadyRows = res.alreadyImported;
+        f.alreadyRows = res.alreadyImported.filter((r) => r.occurrence <= (inProject.get(r.contentHash) ?? 0));
+        f.already = f.alreadyRows.length;
+        f.overlap = res.alreadyImported.length - f.already;
         f.problems = res.problems;
         for (const r of res.rows) counts.set(r.contentHash, Math.max(counts.get(r.contentHash) ?? 0, r.occurrence));
       } catch (e) {

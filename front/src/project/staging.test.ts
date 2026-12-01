@@ -160,6 +160,31 @@ describe("staging", () => {
     ).toEqual(["Palkka", "Prisma"]);
   });
 
+  it("counts the rows two staged files share apart from the rows the project has", () => {
+    const p = project();
+    const head = "Päivä;Summa;Saaja;Viesti";
+    const jan = enc([head, "1.1.2024;-1,00;Kioski;a", "1.2.2024;-2,00;Kioski;b", "1.3.2024;-3,00;Kioski;c"]);
+    const feb = enc([head, "1.2.2024;-2,00;Kioski;b", "1.3.2024;-3,00;Kioski;c", "1.4.2024;-4,00;Kioski;d"]);
+    const s = new Staging();
+    s.add(p, [
+      { name: "bank_a.csv", bytes: jan },
+      { name: "bank_b.csv", bytes: feb },
+    ]);
+    const [a, b] = s.files;
+    expect([a!.rows.length, a!.already, a!.overlap]).toEqual([3, 0, 0]);
+    expect([b!.rows.length, b!.already, b!.overlap]).toEqual([1, 0, 2]);
+    expect(s.alreadyRows()).toEqual([]);
+    // every file's rows add up, and each shared row is staged once
+    expect(b!.rows.length + b!.already + b!.overlap).toBe(3);
+    expect(s.stagedRows().map((r) => r.fields.info)).toEqual(["a", "b", "c", "d"]);
+    // commit stores each row once
+    expect(s.commit(p)).toMatchObject({ files: 2, rows: 4 });
+    // staged again after the commit, every row is the project's, none is a shared one
+    const again = new Staging();
+    again.add(p, [{ name: "bank_b.csv", bytes: feb }]);
+    expect([again.files[0]!.rows.length, again.files[0]!.already, again.files[0]!.overlap]).toEqual([0, 3, 0]);
+  });
+
   it("adds late rows to a locked month unless skipped", () => {
     const p = project();
     p.setSettings({ lockedThrough: "2024-02" });

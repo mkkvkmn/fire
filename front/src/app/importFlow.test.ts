@@ -174,7 +174,7 @@ describe("ImportFlow.restage", () => {
       [new TextDecoder().decode(file), "2.2.2024;-7,00;Corner Shop;food", "31.20.2024;-1,00;Corner Shop;food"].join("\n"),
     );
     flow.staging.add(project, [{ name: "bank.csv", bytes: grown }]);
-    expect(flow.stagedCounts()).toEqual({ files: 1, fresh: 1, unreadable: 1, already: 1 });
+    expect(flow.stagedCounts()).toEqual({ files: 1, fresh: 1, unreadable: 1, already: 1, overlap: 0 });
     const lines = flow.classifiedLines([]);
     const dates = (ls: typeof lines) => ls.map((l) => [l.rule.id, l.group.rows.map((r) => r.fields.date)]);
     expect(dates(lines)).toEqual([["1", ["2024-02-02"]]]);
@@ -195,7 +195,7 @@ describe("ImportFlow.restage", () => {
     const flow = new ImportFlow({ state: { project, revision: 0 } } as unknown as Session);
     const bad = new TextEncoder().encode(["Date;Amount;Payee;Message", "31.20.2024;-1,00;Corner Shop;food"].join("\n"));
     flow.staging.add(project, [{ name: "bank.csv", bytes: bad }]);
-    expect(flow.stagedCounts()).toEqual({ files: 1, fresh: 0, unreadable: 1, already: 0 });
+    expect(flow.stagedCounts()).toEqual({ files: 1, fresh: 0, unreadable: 1, already: 0, overlap: 0 });
     expect(flow.data().groups).toEqual([]);
     // Tarkistukset counts it before the import (with the new account), so it is seen while the file can still be corrected
     expect(flow.staging.unreadableRows()).toHaveLength(1);
