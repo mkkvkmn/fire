@@ -1,6 +1,8 @@
-// Possible duplicates (successor of s_10_validate.py): rows with a different content hash but the
-// same account, date, amount and description, as happens when a bank changes its export format.
-// Decisions are remembered by the pair of tx ids, so a decided pair is not asked again.
+// Possible duplicates (successor of s_10_validate.py): rows from different files with a different
+// content hash but the same account, date, amount and description, as happens when a bank changes
+// its export format. Two such rows inside one file are two events (one export does not repeat a
+// transaction), so they are never asked about. Decisions are remembered by the pair of tx ids, so a
+// decided pair is not asked again.
 import type { SourceRow } from "./types";
 
 export interface DuplicateCandidate {
@@ -20,9 +22,14 @@ export function decisionKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
+/** Two rows with the same duplicate key that may be one event: another content, from another file. */
+export function isCandidatePair(a: SourceRow, b: SourceRow): boolean {
+  return a.contentHash !== b.contentHash && a.sourceFile !== b.sourceFile;
+}
+
 /**
- * Possible duplicates across all rows of a project: groups of rows sharing a duplicate key but not
- * a content hash. Pairs already decided are left out; a group with no undecided pair disappears.
+ * Possible duplicates across all rows of a project: groups of rows sharing a duplicate key, with at
+ * least one candidate pair not decided yet. A group with no undecided pair disappears.
  */
 export function findDuplicateGroups(rows: SourceRow[], decided: ReadonlySet<string> = new Set()): SourceRow[][] {
   const groups = new Map<string, SourceRow[]>();
@@ -35,10 +42,7 @@ export function findDuplicateGroups(rows: SourceRow[], decided: ReadonlySet<stri
   }
   const out: SourceRow[][] = [];
   for (const list of groups.values()) {
-    if (new Set(list.map((r) => r.contentHash)).size < 2) continue;
-    const open = list.some((a, i) =>
-      list.some((b, j) => j > i && a.contentHash !== b.contentHash && !decided.has(decisionKey(a.txId, b.txId))),
-    );
+    const open = list.some((a, i) => list.some((b, j) => j > i && isCandidatePair(a, b) && !decided.has(decisionKey(a.txId, b.txId))));
     if (open) out.push(list);
   }
   return out;
@@ -61,7 +65,7 @@ export function findPossibleDuplicates(
   for (const r of newRows) {
     const k = duplicateKey(r);
     if (!k) continue;
-    const matches = (index.get(k) ?? []).filter((e) => e.contentHash !== r.contentHash && !decided.has(decisionKey(e.txId, r.txId)));
+    const matches = (index.get(k) ?? []).filter((e) => isCandidatePair(e, r) && !decided.has(decisionKey(e.txId, r.txId)));
     if (matches.length > 0) out.push({ key: k, newRow: r, existing: matches });
   }
   return out;

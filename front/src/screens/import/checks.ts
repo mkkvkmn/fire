@@ -16,6 +16,8 @@ export function task(
   n: number,
   body: string,
   okText: TextKey,
+  /** The pill text when it is not "n to decide". */
+  pill = plural(n, "toDecideOne", "toDecide"),
 ): string {
   if (n === 0) {
     return html`<details class="card task ok" id="${id}">
@@ -26,22 +28,39 @@ export function task(
     </details>`;
   }
   return html`<details class="card task" id="${id}" open>
-    <summary>
-      ${raw(icon(ic))}<span class="title">${title}</span><span class="pill warn">${plural(n, "toDecideOne", "toDecide")}</span>
-    </summary>
+    <summary>${raw(icon(ic))}<span class="title">${title}</span><span class="pill warn">${pill}</span></summary>
     ${raw(body)}
   </details>`;
 }
 
 /**
- * One source row as every check shows it: date · description · amount, then the file. A value
- * that could not be read shows as the file has it.
+ * One source row as every check shows it: the cells of the preview table below the checks (date,
+ * description, details, account, amount), then the file. A value that could not be read shows as the
+ * file has it. `under` is put under the description (why a row cannot be read).
  */
-export function rowLine(project: Project, r: SourceRow): string {
-  const cols = profileFor(project, r.sourceFile)?.columns;
+export function rowCells(project: Project, r: SourceRow, cols = profileFor(project, r.sourceFile)?.columns, under = ""): string {
   const date = r.fields.date !== null ? formatDate(r.fields.date) : (cols ? r.columns[cols.date] : "") || "∅";
   const amount = r.fields.amount !== null ? formatMoney(r.fields.amount) : (cols ? r.columns[cols.amount] : "") || "∅";
-  return html`<div class="small">${date} · ${r.fields.description} · ${amount} <span class="muted mono">${r.sourceFile}</span></div>`;
+  return html`<td class="num c-date ${r.fields.date === null ? "bad-text" : ""}">${date}</td>
+    <td>${r.fields.description}${raw(under)}</td>
+    <td class="muted c-info">${r.fields.info}</td>
+    <td class="c-account">${r.fields.account}</td>
+    <td class="num ${r.fields.amount === null ? "bad-text" : ""}">${amount}</td>
+    <td class="small muted mono">${r.sourceFile}</td>`;
+}
+
+/** The head over rowCells; `first` is a column before them (a tick box), `last` one after them (the buttons). */
+function rowHead(first: boolean, last: boolean): string {
+  return html`<tr>
+    ${raw(first ? html`<th></th>` : "")}
+    <th>${t("colDate")}</th>
+    <th>${t("colDescription")}</th>
+    <th class="c-info">${t("colInfo")}</th>
+    <th class="c-account">${t("colAccount")}</th>
+    <th class="num">${t("colAmount")}</th>
+    <th>${t("colFile")}</th>
+    ${raw(last ? html`<th></th>` : "")}
+  </tr>`;
 }
 
 function profileFor(project: Project, fileName: string) {
@@ -50,10 +69,10 @@ function profileFor(project: Project, fileName: string) {
   return file ? p.getProfiles().find((x) => x.id === file.profileId) : undefined;
 }
 
-/** The rows of a check: what to decide on the left, its buttons on the right. */
-function checkTable(rows: string[], head = ""): string {
+/** The rows of a check: what to decide on the left, its buttons on the right. `cls`: "rows" for source rows (rowCells). */
+function checkTable(rows: string[], head = "", cls = ""): string {
   return html`<div class="table-wrap">
-    <table class="check-table">
+    <table class="check-table ${cls}">
       ${raw(
         head
           ? html`<thead>
@@ -100,9 +119,16 @@ export function ownerSection(project: Project, staging: Staging): string {
           <th>${t("colAccount")}</th>
           <th>${t("acctOwner")}</th>
         </tr>`,
+        "owner-table",
       ),
     )}`;
   return task("owners", "user", t("ownerTitle"), accounts.length, body, "ownerOk");
+}
+
+/** The column mapping of each staged file: it is not in the project yet, so its file profile is the one chosen in Tiedostot. */
+function stagedCols(project: Project, staging: Staging) {
+  const profiles = project.getProfiles();
+  return new Map(staging.files.map((f) => [f.name, profiles.find((x) => x.id === f.profileId)?.columns]));
 }
 
 export function lateSection(project: Project, staging: Staging, staged: SourceRow[], stored: SourceRow[]): string {
@@ -110,23 +136,21 @@ export function lateSection(project: Project, staging: Staging, staged: SourceRo
   const skip = staging.skipLate;
   const row = (r: SourceRow, kind: "s" | "p") =>
     html`<tr>
-      <td>
-        <label class="check-row"
-          ><input
-            type="checkbox"
-            data-late="${kind}:${r.txId}"
-            ${raw(kind === "s" && skip.has(r.txId) ? "" : "checked")}
-            aria-label="${t("addThisRow")}"
-          />${raw(rowLine(project, r))}</label
-        >
+      <td class="tick">
+        <input
+          type="checkbox"
+          data-late="${kind}:${r.txId}"
+          ${raw(kind === "s" && skip.has(r.txId) ? "" : "checked")}
+          aria-label="${t("addThisRow")}"
+        />
       </td>
-      <td></td>
+      ${raw(rowCells(project, r, kind === "s" ? stagedCols(project, staging).get(r.sourceFile) : undefined))}
     </tr>`;
   const body = html`<div class="note small">
       ${raw(icon("lock"))}
       <div>${t("lateBody")}</div>
     </div>
-    ${raw(checkTable([...staged.map((r) => row(r, "s")), ...stored.map((r) => row(r, "p"))]))}
+    ${raw(checkTable([...staged.map((r) => row(r, "s")), ...stored.map((r) => row(r, "p"))], rowHead(true, false), "rows"))}
     <div class="actions">
       <button type="button" class="primary" data-imp="lateAdd">${t("addSelected")}</button
       ><button type="button" class="ghost" data-imp="lateSkip">${t("leaveOut")}</button>
@@ -159,29 +183,47 @@ export function orphanSection(fixes: Fix[]): string {
 
 export function dupSection(project: Project, groups: SourceRow[][]): string {
   if (groups.length === 0) return task("dups", "copy", t("dupTitle"), 0, "", "dupOk");
-  const rows = groups.map(
-    (g, i) =>
-      html`<tr>
-        <td>${raw(g.map((r) => rowLine(project, r)).join(""))}</td>
-        <td class="num row-actions">
-          <button type="button" class="sm" data-imp="dupKeep" data-i="${i}">${t("dupKeepAll")}</button>
-          <button type="button" class="sm ghost" data-imp="dupDrop" data-i="${i}">${t("dupDropNewer")}</button>
-        </td>
-      </tr>`,
+  // one table row per source row; the buttons of a group stand beside its rows
+  const rows = groups.map((g, i) =>
+    g
+      .map(
+        (r, k) =>
+          html`<tr class="${k < g.length - 1 ? "group-open" : ""}">
+            ${raw(rowCells(project, r))}
+            ${raw(
+              k === 0
+                ? html`<td class="num row-actions" rowspan="${g.length}">
+                    <button type="button" class="sm" data-imp="dupKeep" data-i="${i}">${t("dupKeepAll")}</button>
+                    <button type="button" class="sm ghost" data-imp="dupDrop" data-i="${i}">${t("dupDropNewer")}</button>
+                  </td>`
+                : "",
+            )}
+          </tr>`,
+      )
+      .join(""),
   );
   const body = html`<div class="note small">
       ${raw(icon("copy"))}
       <div>${t("dupBody")}</div>
     </div>
-    ${raw(checkTable(rows))}`;
+    ${raw(checkTable(rows, rowHead(false, true), "rows"))}`;
   return task("dups", "copy", t("dupTitle"), groups.length, body, "dupOk");
 }
 
-export function invalidSection(project: Project, rows: SourceRow[]): string {
+/**
+ * Rows whose date or amount does not read: those of the files being imported first (they can still
+ * be corrected in the file), then the ones the project has (they can only be left out).
+ */
+export function invalidSection(project: Project, staging: Staging, stored: SourceRow[]): string {
+  const staged = staging.unreadableRows();
+  const rows = [...staged, ...stored];
   if (rows.length === 0) return task("invalid", "fileX", t("invalidTitle"), 0, "", "invalidOk");
+  const isStaged = new Set(staged.map((r) => r.txId));
+  const staged0 = stagedCols(project, staging);
+  const colsOf = (r: SourceRow) => (isStaged.has(r.txId) ? staged0.get(r.sourceFile) : profileFor(project, r.sourceFile)?.columns);
   // the value that failed, as the file has it
   const why = (r: SourceRow) => {
-    const cols = profileFor(project, r.sourceFile)?.columns;
+    const cols = colsOf(r);
     const parts: string[] = [];
     if (r.fields.date === null) parts.push(fmt("invalidDate", { v: (cols ? r.columns[cols.date] : "") || "∅" }));
     if (r.fields.amount === null) parts.push(fmt("invalidAmount", { v: (cols ? r.columns[cols.amount] : "") || "∅" }));
@@ -190,12 +232,21 @@ export function invalidSection(project: Project, rows: SourceRow[]): string {
   const list = rows.slice(0, 20).map(
     (r) =>
       html`<tr>
-        <td>
-          ${raw(rowLine(project, r))}
-          <div class="small bad-text">${why(r)}</div>
-        </td>
+        ${raw(
+          rowCells(
+            project,
+            r,
+            colsOf(r),
+            html`<div class="small bad-text">${why(r)}</div>
+              ${raw(isStaged.has(r.txId) ? html`<div class="small muted">${t("invalidStaged")}</div>` : "")}`,
+          ),
+        )}
         <td class="num row-actions">
-          <button type="button" class="sm ghost" data-imp="dropInvalid" data-tx="${r.txId}">${t("leaveOut")}</button>
+          ${raw(
+            isStaged.has(r.txId)
+              ? ""
+              : html`<button type="button" class="sm ghost" data-imp="dropInvalid" data-tx="${r.txId}">${t("leaveOut")}</button>`,
+          )}
         </td>
       </tr>`,
   );
@@ -203,6 +254,13 @@ export function invalidSection(project: Project, rows: SourceRow[]): string {
       ${raw(icon("fileX"))}
       <div>${t("invalidBody")}</div>
     </div>
-    ${raw(checkTable(list))}`;
-  return task("invalid", "fileX", t("invalidTitle"), rows.length, body, "invalidOk");
+    ${raw(checkTable(list, rowHead(false, true), "rows"))}`;
+  // a row of a new file is corrected in the file; only a row the project has is decided here
+  const pill = [
+    stored.length ? plural(stored.length, "toDecideOne", "toDecide") : "",
+    staged.length ? plural(staged.length, "toFixOne", "toFix") : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return task("invalid", "fileX", t("invalidTitle"), rows.length, body, "invalidOk", pill);
 }

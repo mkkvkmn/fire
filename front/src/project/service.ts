@@ -1,7 +1,7 @@
 // Operations on a project that combine storage and engine: importing a file, rebuilding the
 // ledger from stored raw rows, profile edits, rules from Review and duplicate decisions. No DOM.
 import { categorizeRow, compileRules, type CompiledRule } from "../engine/categorize";
-import { decisionKey, findDuplicateGroups, findPossibleDuplicates, type DuplicateCandidate } from "../engine/duplicates";
+import { decisionKey, findDuplicateGroups, findPossibleDuplicates, isCandidatePair, type DuplicateCandidate } from "../engine/duplicates";
 import { diffLedger, type LedgerDiff } from "../engine/diff";
 import { inMonths, isLocked, mergeLocked } from "../engine/lock";
 import { processRows, type PipelineConfig, type PipelineResult } from "../engine/pipeline";
@@ -61,11 +61,24 @@ export function importFile(
   };
 }
 
-/** Rows decided to be duplicates of an earlier row; they stay stored but leave the ledger. */
-export function droppedTxIds(project: Project): Set<string> {
+/**
+ * Rows decided to be duplicates of an earlier row; they stay stored but leave the ledger.
+ * A decision between two rows of one file does not count: Tuonti asked about such pairs before,
+ * but two rows that differ in one file are two events, so the row left out then is back.
+ */
+export function droppedTxIds(project: Project, rows: readonly SourceRow[] = project.getSourceRows()): Set<string> {
   const out = new Set<string>();
-  for (const d of project.getDuplicateDecisions().values()) {
-    if (d.startsWith("drop:")) out.add(d.slice(5));
+  let fileOf: Map<string, string> | null = null;
+  for (const [key, d] of project.getDuplicateDecisions()) {
+    if (!d.startsWith("drop:")) continue;
+    // a pair key is "<txId>|<txId>"; the other keys ("deleted:<txId>" and such) have a prefix
+    const pair = key.includes(":") ? [] : key.split("|");
+    if (pair.length === 2) {
+      fileOf ??= new Map(rows.map((r) => [r.txId, r.sourceFile]));
+      const a = fileOf.get(pair[0]!);
+      if (a !== undefined && a === fileOf.get(pair[1]!)) continue;
+    }
+    out.add(d.slice(5));
   }
   return out;
 }
@@ -95,7 +108,7 @@ export function processProject(project: Project, rows: SourceRow[] = project.get
     targets: draft.targets ?? project.getTargets(),
     defaultOwner: (draft.defaultOwner ?? project.getSettings().defaultOwner) || "oma",
     accountOwners: draft.accountOwners ?? project.getSettings().accountOwners,
-    excludeTxIds: droppedTxIds(project),
+    excludeTxIds: droppedTxIds(project, rows),
   });
 }
 
@@ -371,7 +384,7 @@ export function decideDuplicates(project: Project, group: SourceRow[], drop: Rea
       for (let j = i + 1; j < group.length; j++) {
         const a = group[i]!;
         const b = group[j]!;
-        if (a.contentHash === b.contentHash) continue;
+        if (!isCandidatePair(a, b)) continue;
         const dropped = drop.has(b.txId) ? b.txId : drop.has(a.txId) ? a.txId : null;
         project.setDuplicateDecision(decisionKey(a.txId, b.txId), dropped ? `drop:${dropped}` : "keep");
       }

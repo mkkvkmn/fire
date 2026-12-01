@@ -1,7 +1,8 @@
 // Settings screen: editors for rules, splits, fixes, targets, owners, profiles and user scripts.
 // Edits are a draft; "Preview changes" shows what the open months would get, then "Save" applies.
 // Locked months never change here.
-import { ask, askText } from "../ui/dialog";
+import { ask, askFields, askText } from "../ui/dialog";
+import { classTagLabel } from "../ui/classification";
 import {
   AMOUNT_MATCH,
   CLASSES,
@@ -87,6 +88,8 @@ export interface RuleOrigin {
  */
 interface Group {
   label?: TextKey;
+  /** A line of help under the label. */
+  help?: TextKey;
   keys: string[];
   stack?: boolean;
 }
@@ -130,10 +133,10 @@ export class SettingsScreen {
       "toggle",
       (e) => {
         const el = e.target as HTMLDetailsElement;
-        if (el.matches?.("[data-newfix]")) this.newFixOpen = el.open;
         // Luokat: a class starts open, a category closed; keep what differs (also fires for a node drawn open)
         const key = el.dataset?.catKey;
-        if (key !== undefined) {
+        // not a node the filter opened: that is not the user's choice
+        if (key !== undefined && el.dataset.auto === undefined) {
           if (el.open === el.classList.contains("cat-class")) this.catToggled.delete(key);
           else this.catToggled.add(key);
         }
@@ -557,6 +560,7 @@ export class SettingsScreen {
         (g) =>
           html`<div class="field-group">
             ${raw(g.label ? html`<div class="group-label">${t(g.label)}</div>` : "")}
+            ${raw(g.help ? html`<p class="small muted group-help">${t(g.help)}</p>` : "")}
             <div class="field-grid ${g.stack ? "stack" : `n${g.keys.length}`}">${raw(g.keys.map(field).join(""))}</div>
           </div>`,
       )
@@ -926,7 +930,7 @@ export class SettingsScreen {
           edit: (i) => {
             const r = d.rules[i]!;
             const fields = this.fieldGroups("rules", i, r as unknown as Item, [
-              { label: "ruleWhen", keys: ["account", "description", "info", "amount"], stack: true },
+              { label: "ruleWhen", help: "ruleWhenHelp", keys: ["account", "description", "info", "amount"], stack: true },
               { label: "ruleThen", keys: ["class", "category", "subCategory"], stack: true },
             ]);
             // where the rule is in the list: the last rule that matches a row decides it
@@ -1352,15 +1356,24 @@ export class SettingsScreen {
     });
     return html`
       <p class="muted">${t("fixesListBody")}</p>
-      <details class="new-fix" data-newfix ${raw(this.newFixOpen ? "open" : "")}>
-        <summary>${raw(icon("plus"))}${t("fixAddTitle")}</summary>
-        <label class="field inline-filter"
-          ><span>${t("fixSearch")}</span><input type="search" data-fix-search value="${this.fixSearch}"
-        /></label>
-        <div data-fix-results>${raw(this.fixResults(rows))}</div>
-      </details>
-      <h2 class="h3">${t("tabFixes")} (${d.fixes.length})</h2>
-      ${raw(this.filterBox("fixFilterHint"))} ${raw(list)} ${raw(this.deletedList(p))}
+      <div class="list-tools">
+        ${raw(this.filterBox("fixFilterHint"))}
+        <span class="grow"></span>
+        <button type="button" class="primary" data-act="newFix" aria-expanded="${this.newFixOpen ? "true" : "false"}">
+          ${raw(icon("plus"))}${t("fixAddTitle")}
+        </button>
+      </div>
+      ${raw(
+        this.newFixOpen
+          ? html`<div class="new-fix" data-newfix>
+              <label class="field inline-filter"
+                ><span>${t("fixSearch")}</span><input type="search" data-fix-search value="${this.fixSearch}"
+              /></label>
+              <div data-fix-results>${raw(this.fixResults(rows))}</div>
+            </div>`
+          : "",
+      )}
+      ${raw(list)} ${raw(this.deletedList(p))}
     `;
   }
 
@@ -1640,7 +1653,19 @@ export class SettingsScreen {
       return migrationStep(next, size(next) - size(withPaths([], usedPaths(p))), counts, this.catToggled);
     }
     return html`<p class="muted">${t("catBody")}</p>
-      <div class="cat-tree">${raw(categoryTree(list, counts, this.catToggled, true))}</div>`;
+      <div class="list-tools">
+        ${raw(this.filterBox("catFilterHint"))}
+        <span class="grow"></span>
+        <button type="button" class="primary" data-act="catNew">${raw(icon("plus"))}${t("catNew")}</button>
+      </div>
+      <div class="cat-tree" data-cat-tree>${raw(this.categoryList(list, counts))}</div>`;
+  }
+
+  /** The tree under the filter, or "no matches". */
+  private categoryList(list: readonly CategoryEntry[], counts: Map<string, number>): string {
+    return (
+      categoryTree(list, counts, this.catToggled, true, this.tabFilter.categories ?? "") || html`<p class="muted">${t("noMatches")}</p>`
+    );
   }
 
   /** Luokat's buttons: save the migrated list, add, rename or delete a node. */
@@ -1652,9 +1677,53 @@ export class SettingsScreen {
       this.session.change((proj) => proj.setSettings({ categories: list }));
       return;
     }
-    const node = JSON.parse(btn.dataset.node ?? "{}") as CategoryPath;
     const list = p.getSettings().categories ?? [];
     const warn = (title: string, body = "") => showToast(title, body, undefined, "warn");
+    if (act === "catNew") {
+      // the button above the tree has no place in the tree: it asks the class, the category (one of
+      // the class's, or a new name) and, when wanted, a subcategory, like the fields of a rule
+      const classes = [...new Set([...CLASSES.map(([c]) => c), ...list.map((e) => e.class)])];
+      const body = html`<label class="field"
+          >${t("fieldClass")}<select name="class">
+            ${raw(classes.map((c) => html`<option value="${c}">${classTagLabel(c)}</option>`).join(""))}
+          </select></label
+        >
+        <label class="field"
+          >${t("fieldCategory")}${raw(combo("category", "", { label: t("fieldCategory"), placeholder: t("searchOrAdd"), attrs: 'name="category"' }))}</label
+        >
+        <label class="field"
+          >${t("fieldSubCategory")}${raw(
+            combo("subCategory", "", { label: t("fieldSubCategory"), placeholder: t("catSubOptional"), attrs: 'name="subCategory"' }),
+          )}</label
+        >`;
+      const value = (d: HTMLElement, name: string) =>
+        d.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)?.value ?? "";
+      void askFields(body, (d) =>
+        bindCombos(d, {
+          options: (name) =>
+            name === "category"
+              ? categoryOptions(list, "category", value(d, "class"))
+              : categoryOptions(list, "subCategory", value(d, "class"), value(d, "category")).filter((o) => !o.hint),
+          noun: (name) => t(name === "category" ? "nounMain" : "nounSub"),
+        }),
+      ).then((a) => {
+        if (!a) return;
+        const cat = { class: a.class ?? "", category: (a.category ?? "").trim(), subCategory: "" };
+        const sub = (a.subCategory ?? "").trim();
+        const added = { ...cat, subCategory: sub };
+        const name = sub || cat.category;
+        // a reserved category that is already in the list can take a subcategory, as in the tree
+        const newCat = !hasNode(list, cat);
+        if (newCat && reservedNode(cat)) return warn(fmt("catReservedName", { name: cat.category }));
+        if (sub && reservedNode(added)) return warn(fmt("catReservedName", { name: sub }));
+        if (hasNode(list, added)) return warn(fmt("catExists", { name }));
+        // a new subcategory shows at once: its category is drawn open
+        if (sub) this.catToggled.add(nodeKey(cat));
+        this.session.change((proj) => addCategory(proj, added));
+      });
+      return;
+    }
+    const node = JSON.parse(btn.dataset.node ?? "{}") as CategoryPath;
     if (act === "catAdd") {
       const sub = node.category !== "";
       void askText(t(sub ? "catAddSub" : "catAddCategory")).then((name) => {
@@ -1704,13 +1773,14 @@ export class SettingsScreen {
     const files = p.getSourceFiles();
     const list = p.getProfiles();
     const how = html`<div class="note small">
-        ${raw(icon("info"))}
-        <div>${t("profilesNew")}</div>
-      </div>
-      <div class="actions profiles-how"><a class="btn primary" href="#/import/files">${raw(icon("plus"))}${t("importFilesLink")}</a></div>`;
+      ${raw(icon("info"))}
+      <div>${t("profilesNew")}</div>
+    </div>`;
+    const add = html`<a class="btn primary" href="#/import/files">${raw(icon("plus"))}${t("importFilesLink")}</a>`;
     if (list.length === 0)
       return html`<p class="muted">${t("noProfiles")}</p>
-        ${raw(how)}`;
+        ${raw(how)}
+        <div class="actions profiles-how">${raw(add)}</div>`;
     const rows = list
       .map((x) => {
         const n = files.filter((f) => f.profileId === x.id).length;
@@ -1745,7 +1815,8 @@ export class SettingsScreen {
       .join("");
     return html`
       <p class="muted">${t("profilesBody")}</p>
-      ${raw(how)} ${raw(this.filterBox("profileFilterHint"))}
+      ${raw(how)}
+      <div class="list-tools profiles-tools">${raw(this.filterBox("profileFilterHint"))}<span class="grow"></span>${raw(add)}</div>
       <div class="table-wrap">
         <table class="row-list profile-list">
           <thead>
@@ -1864,6 +1935,15 @@ export class SettingsScreen {
 
   private onEdit(e: Event): void {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
+    if (el.dataset.tabFilter !== undefined && this.tab === "categories") {
+      if (e.type !== "input") return;
+      // Luokat is a tree: draw it again under the filter (the box itself stays, with the focus)
+      this.tabFilter.categories = el.value;
+      const list = this.project?.getSettings().categories;
+      const tree = this.root.querySelector("[data-cat-tree]");
+      if (list && tree && this.project) tree.innerHTML = this.categoryList(list, rowCounts(this.project));
+      return;
+    }
     const d = this.draft;
     if (!d) return;
     if (el.dataset.tabFilter !== undefined) {
@@ -2107,6 +2187,12 @@ export class SettingsScreen {
       case "edit":
         this.openEditor(() => (this.openEdit[tab] = i), `[data-act="edit"][data-i="${i}"]`);
         break;
+      case "newFix":
+        // the search for the transaction to correct opens under the tools, and closes from the same button
+        this.newFixOpen = !this.newFixOpen;
+        this.render();
+        this.root.querySelector<HTMLElement>(this.newFixOpen ? "[data-fix-search]" : '[data-act="newFix"]')?.focus();
+        break;
       case "addFix": {
         const tx = btn.dataset.tx ?? "";
         this.openEditor(() => {
@@ -2114,7 +2200,7 @@ export class SettingsScreen {
           this.openEdit.fixes = d.fixes.length - 1;
           this.fixSearch = "";
           this.newFixOpen = false;
-        }, "[data-newfix] > summary");
+        }, '[data-act="newFix"]');
         this.root.querySelector<HTMLElement>(".drawer-body input, .drawer-body select")?.focus();
         break;
       }
@@ -2157,6 +2243,7 @@ export class SettingsScreen {
         break;
       }
       case "catMigrate":
+      case "catNew":
       case "catAdd":
       case "catRename":
       case "catDelete":

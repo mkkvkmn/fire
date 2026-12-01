@@ -15,6 +15,22 @@ beforeEach(() => {
 
 const newState = () => new ReportState({} as Session);
 
+/** A session with one open project that keeps only its settings, and counts its changes. */
+function fakeSession(reportView: unknown = null) {
+  const settings: Record<string, unknown> = { reportView };
+  const project = { getSettings: () => settings, setSettings: (patch: Record<string, unknown>) => void Object.assign(settings, patch) };
+  const session = {
+    state: { project, revision: 1 },
+    changes: 0,
+    change(fn: (p: typeof project) => void) {
+      fn(project);
+      session.state.revision++;
+      session.changes++;
+    },
+  };
+  return { session, settings };
+}
+
 describe("report state across projects", () => {
   it("resets the owner filter and the click-through on a project change", () => {
     const state = newState();
@@ -37,9 +53,9 @@ describe("report state across projects", () => {
 
   it("keeps the other filters on a project change", () => {
     const state = newState();
-    state.set({ thousands: false });
+    state.set({ vs: "none" });
     state.resetProject();
-    expect(state.filters.thousands).toBe(false);
+    expect(state.filters.vs).toBe("none");
   });
 
   it("a new ReportState reads the stored owner, and resetProject clears it", () => {
@@ -48,5 +64,54 @@ describe("report state across projects", () => {
     expect(reloaded.filters.owner).toBe("Ada");
     reloaded.resetProject();
     expect(reloaded.filters.owner).toBe("");
+  });
+
+  it("writes the member and the period to the project, and nothing else", () => {
+    const { session, settings } = fakeSession();
+    const state = new ReportState(session as unknown as Session);
+    state.set({ owner: "Ada" });
+    state.set({ preset: "custom", custom: { from: "2024-01", to: "2024-06" } });
+    expect(settings.reportView).toEqual({ owner: "Ada", preset: "custom", custom: { from: "2024-01", to: "2024-06" }, vs: "prevYear" });
+    expect(session.changes).toBe(2);
+    state.set({ vs: "target" });
+    expect((settings.reportView as { vs: string }).vs).toBe("target");
+    expect(session.changes).toBe(3);
+    // a choice that is already stored does not touch the project
+    state.set({ owner: "Ada" });
+    state.set({ vs: "target" });
+    expect(session.changes).toBe(3);
+  });
+
+  it("takes the member and the period from the project that opens, without writing them back", () => {
+    newState().set({ owner: "Ada", preset: "lastYear" });
+    const { session } = fakeSession({ owner: "Bea", preset: "last12", custom: { from: "", to: "" }, vs: "none" });
+    const state = new ReportState(session as unknown as Session);
+    let told = 0;
+    state.subscribe(() => told++);
+    state.projectChanged(true);
+    expect(state.filters.owner).toBe("Bea");
+    expect(state.filters.preset).toBe("last12");
+    expect(state.filters.vs).toBe("none");
+    expect(session.changes).toBe(0);
+    expect(told).toBe(1);
+  });
+
+  it("a project with nothing stored: a fresh one clears the member, a restored one keeps this browser's", () => {
+    newState().set({ owner: "Ada" });
+    const fresh = new ReportState(fakeSession().session as unknown as Session);
+    fresh.projectChanged(true);
+    expect(fresh.filters.owner).toBe("");
+    newState().set({ owner: "Ada" });
+    const restored = new ReportState(fakeSession().session as unknown as Session);
+    restored.projectChanged(false);
+    expect(restored.filters.owner).toBe("Ada");
+  });
+
+  it("keeps the preset and the comparison it has when the project names none, or one this version does not know", () => {
+    const { session } = fakeSession({ owner: "", preset: "decade", custom: { from: "", to: "" } });
+    const state = new ReportState(session as unknown as Session);
+    state.projectChanged(true);
+    expect(state.filters.preset).toBe("thisYear");
+    expect(state.filters.vs).toBe("prevYear");
   });
 });

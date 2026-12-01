@@ -1,6 +1,6 @@
 // Seurantanäkymä: one report page. YHTEENVETO (key figures, income and spending, wealth, and the
 // yearly comparison) and TARKEMPI ANALYYSI with three tabs: Tulot & menot, Varallisuus and FiRe.
-import { projectFire } from "../../analytics/fire";
+import { fireMultiple, projectFire } from "../../analytics/fire";
 import { flowTree, FLOWS, type FlowKind, type FlowNode } from "../../analytics/flows";
 import {
   avg12,
@@ -27,6 +27,7 @@ import type { ReportState } from "../../app/reportState";
 import type { FireSettings } from "../../storage/project";
 import { renderChart, type Series } from "../../ui/charts";
 import { formatInput, formatNumber } from "../../ui/format";
+import { bindCombos, combo } from "../../ui/combo";
 import { html, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon, type IconName } from "../../ui/icons";
@@ -50,8 +51,44 @@ interface Bucket {
 /** Where FiRe assumptions were kept before they moved into the project; read once as a fallback. */
 const FIRE_KEY = "fire.fireInputs";
 
-type FireForm = FireSettings;
-const FIRE_DEFAULTS: FireForm = { spend: null, invest: 500, ret: 7, tax: 25 };
+type FireForm = Required<FireSettings>;
+// the return is after inflation: about 5 % is the long-run figure of the 80 % stocks, 20 % bonds portfolio the
+// withdrawal rates are from (7 % would be US stocks alone)
+const FIRE_DEFAULTS: FireForm = { spend: null, invest: 500, ret: 5, tax: 25, rate: 4 };
+/** Inflation used only to say what the real return is as a nominal one, in the field's hint. */
+const FIRE_INFLATION = 2.5;
+/**
+ * Withdrawal rates to pick from: the 4 % rule of thumb, then the largest first-year withdrawals that
+ * lasted from every start month since 1871 with 80 % stocks and 20 % bonds (Early Retirement Now,
+ * Safe Withdrawal Rate series): a 30-year and a 50-year retirement, and one that keeps the capital.
+ */
+const FIRE_RATES: { rate: number; label: TextKey }[] = [
+  { rate: 4, label: "fireRateRule" },
+  { rate: 3.64, label: "fireRate30" },
+  { rate: 3.26, label: "fireRate50" },
+  { rate: 2.96, label: "fireRateKeep" },
+];
+
+/**
+ * Tax rates on withdrawals to pick from: Finnish capital gains tax on a sale with the presumed
+ * acquisition cost (40 % of the price is deducted after 10 years of owning, else 20 %), at the 30 %
+ * rate and at the 34 % rate of capital income over 30 000 euros a year.
+ */
+const FIRE_TAXES: { rate: number; label: TextKey }[] = [
+  { rate: 18, label: "fireTaxLong" },
+  { rate: 20.4, label: "fireTaxLongHigh" },
+  { rate: 24, label: "fireTaxShort" },
+  { rate: 27.2, label: "fireTaxShortHigh" },
+];
+/** The two fields with a list: the list's choices, the noun for a typed value, and the values allowed. */
+const FIRE_LISTS = {
+  fireRate: { key: "rate", choices: FIRE_RATES, noun: "fireRateNoun", min: 0.01, max: 100 },
+  fireTax: { key: "tax", choices: FIRE_TAXES, noun: "fireTaxNoun", min: 0, max: 95 },
+} as const;
+type FireList = keyof typeof FIRE_LISTS;
+
+/** "4 %", "3,64 %": a whole rate without decimals. */
+const rateText = (x: number): string => pct(x / 100, Number.isInteger(x) ? 0 : Number.isInteger(Math.round(x * 100) / 10) ? 1 : 2);
 
 function legacyFire(): Partial<FireForm> | null {
   try {
@@ -180,6 +217,30 @@ export class OverviewScreen {
     bindTabKeys(root);
     root.addEventListener("click", (e) => this.onClick(e));
     root.addEventListener("change", (e) => this.onChange(e));
+    // a click in a field with a list selects its value, so typing replaces it (and does not add to "4 %")
+    let fresh: HTMLInputElement | null = null;
+    const rateField = (e: Event) => (e.target as HTMLElement).closest?.<HTMLInputElement>('[data-combo^="fire"] input') ?? null;
+    root.addEventListener("focusin", (e) => {
+      fresh = rateField(e);
+      fresh?.select();
+    });
+    root.addEventListener("mouseup", (e) => {
+      // the click that gave the focus would put the caret back and drop the selection
+      if (fresh && rateField(e) === fresh) e.preventDefault();
+      fresh = null;
+    });
+    // the withdrawal rate and the tax rate: a list of rates to pick from, or a rate typed in the field
+    bindCombos(root, {
+      options: (name) => {
+        const list = FIRE_LISTS[name as FireList];
+        const own = this.fire[list.key];
+        // a rate typed earlier is in the list too, so the list never offers to add the rate in use
+        const typed = list.choices.some((x) => Math.abs(x.rate - own) < 0.005) ? [] : [{ value: rateText(own), hint: t("fireRateOwn") }];
+        return [...typed, ...list.choices.map((x) => ({ value: rateText(x.rate), hint: t(x.label) }))];
+      },
+      noun: (name) => t(FIRE_LISTS[name as FireList].noun),
+      picked: (name, _el, value) => this.pickRate(name as FireList, value),
+    });
     root.addEventListener(
       "toggle",
       (e) => {
@@ -895,17 +956,22 @@ export class OverviewScreen {
       investMonthly: f.invest,
       returnRate: f.ret / 100,
       taxRate: f.tax / 100,
+      withdrawRate: f.rate / 100,
       start,
       startMonth: last,
     });
     const kv = kassaVuosina(m, last);
-    const targetYears = 25 / (1 - Math.min(f.tax, 95) / 100);
+    // how many times a year's spending the withdrawal rate asks for: 25 at 4 %
+    const multiple = fireMultiple(f.rate / 100);
+    const targetYears = multiple / (1 - Math.min(f.tax, 95) / 100);
+    // "25", not "25,0": a whole number shows without decimals
+    const multipleText = Number.isInteger(Math.round(multiple * 10) / 10) ? String(Math.round(multiple)) : nf(multiple);
     const input = (key: keyof FireForm, label: string, value: number, unit: string, hint: string, mode = "decimal", extra = "") =>
       html`<label class="field"
         >${label}<span class="pct ${extra ? "has-reset" : ""}"
           ><input
             data-fire="${key}"
-            value="${formatInput(value, key === "spend" || key === "invest" ? 0 : 1)}"
+            value="${formatInput(value, key === "spend" || key === "invest" ? 0 : key === "rate" ? 2 : 1)}"
             inputmode="${mode}"
           />${raw(extra)}<span>${unit}</span></span
         >${raw(hint)}</label
@@ -942,13 +1008,19 @@ export class OverviewScreen {
       const snap = [...monthsBetween(`${y}-01`, `${y}-12`)].reverse().find((mo) => mo <= last && hasInvestments(m, mo));
       if (!snap) continue;
       const sp = avg12(m, snap, menot) ?? 0;
-      actualYears.push({ year: y, value: sijoitusvarallisuus(m, snap), need: (sp * 12 * 25) / (1 - Math.min(f.tax, 95) / 100), spend: sp });
+      actualYears.push({
+        year: y,
+        value: sijoitusvarallisuus(m, snap),
+        need: (sp * 12 * multiple) / (1 - Math.min(f.tax, 95) / 100),
+        spend: sp,
+      });
     }
     const forecast = r.years.filter((x) => x.year > lastY);
     const labels = [...actualYears.map((x) => String(x.year)), ...forecast.map((x) => String(x.year))];
     const fireIdx = r.month ? labels.indexOf(r.month.slice(0, 4)) : -1;
     const chart1 = renderChart({
       title: t("fireChart1"),
+      caption: false,
       categories: labels,
       width: 1000,
       height: 280,
@@ -962,18 +1034,18 @@ export class OverviewScreen {
           values: [...actualYears.map(() => null), ...forecast.map((x) => x.value)],
         },
         {
-          name: t("fireNeeded"),
+          // one level: the target of today's assumptions. What each past year's spending would
+          // have asked for is in the second chart, as years of spending covered.
+          name: t("fireTarget"),
           role: "tulot",
           kind: "line",
           dash: true,
           dots: false,
-          values: [...actualYears.map((x) => x.need), ...forecast.map(() => r.target)],
+          values: labels.map(() => r.target),
         },
       ],
       format: (v) => eur(v),
       marker: fireIdx >= 0 ? { index: fireIdx, label: `FiRe ${mmyyyy(r.month!)}` } : undefined,
-      // the spending the needed amount is based on: the year's 12-month average, then the forecast's
-      tipExtra: (i) => [`${t("fireSpendAvg")}: ${eur(actualYears[i]?.spend ?? spend)}`],
     });
     // chart 2: per year, spending's 12-month average and the years of spending covered, at year end
     const years: { year: number; spend: number | null; kassa: number | null }[] = [];
@@ -985,6 +1057,7 @@ export class OverviewScreen {
     }
     const chart2 = renderChart({
       title: t("fireChart2"),
+      caption: false,
       categories: years.map((x) => String(x.year)),
       width: 1000,
       height: 240,
@@ -995,26 +1068,38 @@ export class OverviewScreen {
       format: (v) => eur(v),
       formatRight: (v) => fmt("yearsUnit", { n: nf(v) }),
     });
-    return html` <div class="fire-inputs">
+    const share = r.target === 0 ? null : start / r.target;
+    return html` <div class="fire-answer">
+        <div class="fire-date"><span class="small muted">${t("fireDateLabel")}</span>${raw(date)}</div>
+        <div class="fire-gap">
+          <div class="fire-gap-ends">
+            <div><span class="small muted">${t("fireNow")}</span><b>${eur(start)}</b></div>
+            <div class="end"><span class="small muted">${t("fireTarget")}</span><b>${eur(r.target)}</b></div>
+          </div>
+          <svg class="fire-meter" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+            <rect width="100" height="4"></rect>
+            <rect class="on" width="${Math.round(Math.min(Math.max(share ?? 0, 0), 1) * 1000) / 10}" height="4"></rect>
+          </svg>
+          <span class="small muted">${fmt("fireShare", { p: pct(share, 1) })}</span>
+        </div>
+      </div>
+      <h3 class="fire-h">${t("fireAssumptions")}</h3>
+      <div class="fire-inputs">
         ${raw(input("spend", t("fireSpend"), spend, "€", spendHint, "numeric", spendReset))}
         ${raw(input("invest", t("fireInvest"), f.invest, "€", "", "numeric"))}
-        ${raw(input("ret", t("fireReturn"), f.ret, "%", html`<small>${t("fireReturnHint")}</small>`))}
-        ${raw(input("tax", t("fireTax"), f.tax, "%", html`<small>${t("fireTaxHint")}</small>`))}
+        ${raw(input("ret", t("fireReturn"), f.ret, "%", html`<small>${fmt("fireReturnHint", { n: rateText(Math.round((f.ret + FIRE_INFLATION) * 10) / 10) })}</small>`))}
+        <label class="field">
+          ${t("fireTax")}${raw(combo("fireTax", rateText(f.tax), { label: t("fireTax"), attrs: 'inputmode="decimal"' }))}
+          <small>${t("fireTaxHint")}</small>
+        </label>
+        <label class="field">
+          ${t("fireRate")}${raw(combo("fireRate", rateText(f.rate), { label: t("fireRate"), attrs: 'inputmode="decimal"' }))}
+          <small>${t("fireRateHint")}</small>
+        </label>
       </div>
-      <div class="fire-result">
-        <div class="fire-date"><span class="small muted">${t("fireDateLabel")}</span>${raw(date)}</div>
-        <div class="fire-kv">
-          <span class="small muted">${t("fireTarget")}</span><b>${eur(r.target)}</b><span class="small muted">${t("fireTargetSub")}</span>
-        </div>
-        <div class="fire-kv">
-          <span class="small muted">${t("fireNow")}</span><b>${eur(start)}</b
-          ><span class="small muted">${fmt("fireShare", { p: pct(r.target === 0 ? null : start / r.target, 1) })}</span>
-        </div>
-        <div class="fire-kv">
-          <span class="small muted">${t("kassaVuosina")}</span><b>${kv === null ? "-" : fmt("yearsUnit", { n: nf(kv) })}</b
-          ><span class="small muted">${fmt("fireYearsGoal", { n: nf(targetYears) })}</span>
-        </div>
-      </div>
+      <p class="small muted fire-sum">
+        ${fmt("fireSum", { spend: eur(spend * 12), tax: rateText(f.tax), rate: rateText(f.rate), x: multipleText, target: eur(r.target) })}
+      </p>
       ${raw(
         cut
           ? html`<div class="note small">
@@ -1023,12 +1108,26 @@ export class OverviewScreen {
             </div>`
           : "",
       )}
+      <h3 class="fire-h">${t("fireChart1")}</h3>
       ${raw(chart1)}
-      <p class="small muted fire-note">${fmt("fireNote", { spend: eur(spend * 12), tax: pct(f.tax / 100), target: eur(r.target) })}</p>
-      <div class="fire-chart2">
-        ${raw(chart2)}
-        <p class="small muted">${t("kassaVuosinaHelp")}</p>
-      </div>`;
+      <p class="small muted fire-note">${t("fireNote")} ${r.months ? t("fireNoteEnd") : ""} ${t("fireRatesHint")} ${t("fireTaxesHint")}</p>
+      <h3 class="fire-h">${t("fireChart2")}</h3>
+      <p class="fire-years">
+        ${raw(
+          kv === null
+            ? ""
+            : html`<span
+                >${raw(
+                  fmt("fireYearsNow", {
+                    n: html`<b>${fmt("yearsUnit", { n: nf(kv) })}</b>`,
+                    goal: fmt("yearsUnit", { n: nf(targetYears) }),
+                  }),
+                )}</span
+              >`,
+        )}
+        <span class="small muted">${t("kassaVuosinaHelp")}</span>
+      </p>
+      ${raw(chart2)}`;
   }
 
   // ---- events
@@ -1103,6 +1202,16 @@ export class OverviewScreen {
     const v = parseNumber(el.value);
     if (!Number.isFinite(v)) return;
     this.saveFire({ ...this.fire, [key]: v });
+  }
+
+  /** A rate picked from a list or typed ("3,5", "3,5 %"). Anything that is not a rate puts the old one back. */
+  private pickRate(name: FireList, text: string): void {
+    const { key, min, max } = FIRE_LISTS[name];
+    const v = parseNumber(text.replace(/[%\s]/g, ""));
+    if (Number.isFinite(v) && v >= min && v <= max) {
+      if (Math.abs(v - this.fire[key]) > 1e-9) this.saveFire({ ...this.fire, [key]: v });
+      else if (text !== rateText(v)) this.render();
+    } else this.render();
   }
 
   /** Stores the assumptions in the project (null = defaults); the change re-renders the page. */

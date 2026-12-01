@@ -7,7 +7,7 @@ import { matchProfile } from "../engine/profiles";
 import { readSourceRows, readTable, type RowProblem } from "../engine/read";
 import type { Fix, LedgerRow, SourceProfile, SourceRow } from "../engine/types";
 import type { Project } from "../storage/project";
-import { acceptLate, computeLedger, ensureAccountOwners, importFile, ignoreLate, rebuildLedger } from "./service";
+import { acceptLate, computeLedger, droppedTxIds, ensureAccountOwners, importFile, ignoreLate, rebuildLedger } from "./service";
 
 export interface StagedFile {
   key: number;
@@ -21,6 +21,8 @@ export interface StagedFile {
   rows: SourceRow[];
   /** Rows the project already has (an overlapping export); they are skipped. */
   already: number;
+  /** Those rows, with the ids the project has them under: Luokittelu lists them beside the new ones. */
+  alreadyRows: SourceRow[];
   problems: RowProblem[];
   /** Rows kept and dropped when the file is over the row limit, null otherwise. */
   cut: { kept: number; dropped: number } | null;
@@ -55,10 +57,21 @@ export class Staging {
     return this.files.length === 0;
   }
 
-  /** Adds files and matches each to a file profile by its name. */
+  /**
+   * Adds files and matches each to a file profile by its name. A file with the name of a staged file
+   * takes its place (a corrected copy of it), with the file profile chosen for the first one.
+   */
   add(project: Project, files: { name: string; bytes: Uint8Array }[]): void {
     const profiles = project.getProfiles();
+    const replaced: SourceRow[] = [];
     for (const f of files) {
+      const at = this.files.findIndex((x) => x.name === f.name);
+      const old = at >= 0 ? this.files[at]! : null;
+      if (old) {
+        replaced.push(...old.rows);
+        this.files[at] = { ...old, key: this.nextKey++, bytes: f.bytes };
+        continue;
+      }
       const match = matchProfile(f.name, profiles);
       this.files.push({
         key: this.nextKey++,
@@ -68,12 +81,19 @@ export class Staging {
         recognised: Boolean(match),
         rows: [],
         already: 0,
+        alreadyRows: [],
         problems: [],
         cut: null,
         error: "",
       });
     }
     this.read(project);
+    // a korjaus made for a row of a replaced file stays only when the new copy has that row too
+    if (replaced.length > 0) {
+      const now = new Set(this.files.flatMap((f) => f.rows.map((r) => r.txId)));
+      const gone = new Set(replaced.map((r) => r.txId).filter((id) => !now.has(id)));
+      this.fixes = this.fixes.filter((x) => !gone.has(x.txId));
+    }
   }
 
   remove(project: Project, key: number): void {
@@ -103,6 +123,7 @@ export class Staging {
     for (const f of this.files) {
       f.rows = [];
       f.already = 0;
+      f.alreadyRows = [];
       f.problems = [];
       f.cut = null;
       f.error = "";
@@ -114,6 +135,7 @@ export class Staging {
         const res = readSourceRows(f.name, table, profile, counts);
         f.rows = res.rows;
         f.already = res.alreadyImported.length;
+        f.alreadyRows = res.alreadyImported;
         f.problems = res.problems;
         for (const r of res.rows) counts.set(r.contentHash, Math.max(counts.get(r.contentHash) ?? 0, r.occurrence));
       } catch (e) {
@@ -133,6 +155,31 @@ export class Staging {
 
   stagedRows(): SourceRow[] {
     return this.readyFiles().flatMap((f) => f.rows);
+  }
+
+  /** New rows whose date or amount does not read: commit() would store them, but they reach no report. */
+  unreadableRows(): SourceRow[] {
+    return this.stagedRows().filter((r) => r.fields.date === null || r.fields.amount === null);
+  }
+
+  /**
+   * Unreadable rows the project has from a file that is staged again under the same name and no
+   * longer holds them: the corrected file replaces them, so commit() leaves them out (tx ids).
+   */
+  supersededInvalid(project: Project): string[] {
+    const still = new Map(this.readyFiles().map((f) => [f.name, new Set(f.alreadyRows.map((r) => r.txId))]));
+    if (still.size === 0) return [];
+    const dropped = droppedTxIds(project);
+    return project
+      .getSourceRows()
+      .filter((r) => (r.fields.date === null || r.fields.amount === null) && !dropped.has(r.txId))
+      .filter((r) => still.has(r.sourceFile) && !still.get(r.sourceFile)!.has(r.txId))
+      .map((r) => r.txId);
+  }
+
+  /** Rows of the staged files that the project already has. */
+  alreadyRows(): SourceRow[] {
+    return this.readyFiles().flatMap((f) => f.alreadyRows);
   }
 
   /** How the staged rows would look in the ledger with the project's settings and staged fixes. */
@@ -174,6 +221,7 @@ export class Staging {
   commit(project: Project): CommitResult {
     const profiles = new Map(project.getProfiles().map((p) => [p.id, p]));
     const preview = this.preview(project);
+    const superseded = this.supersededInvalid(project);
     const out: CommitResult = { files: 0, rows: 0, fixes: this.fixes.length, late: 0, duplicatesLeftOut: 0 };
     project.transaction(() => {
       for (const f of this.readyFiles()) {
@@ -183,6 +231,8 @@ export class Staging {
         // Rows whose date or amount does not read are stored but not in the ledger.
         out.rows += s.added - s.problems.length;
       }
+      // the same decision as "Jätä pois" in Tarkistukset
+      for (const tx of superseded) project.setDuplicateDecision(`invalid:${tx}`, `drop:${tx}`);
       if (this.fixes.length > 0) project.setFixes([...project.getFixes(), ...this.fixes]);
       // every new account gets an owner: the one chosen in Tarkistukset, else the default owner
       ensureAccountOwners(project, this.accountOwners);

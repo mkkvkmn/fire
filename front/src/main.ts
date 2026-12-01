@@ -238,9 +238,10 @@ session.subscribe((s) => {
   if (s.project !== lastProject) {
     lastProject = s.project;
     flow.reset();
-    // The project restored by session.init keeps its stored member; every later change (open,
+    // A project brings the member and period it was last looked at with. One that has none: the
+    // project restored by session.init keeps what this browser stored; every later change (open,
     // close, sample, new) clears it.
-    if (!restoring) reports.resetProject();
+    reports.projectChanged(!restoring);
     // a project from before the category list: its migration step waits on Asetukset > Luokat
     if (s.project && s.project.getSettings().categories === null)
       showToast(t("catMigrateTitle"), t("catMigrateToastBody"), { href: "#/settings/categories", label: t("catMigrateLink") }, "warn");

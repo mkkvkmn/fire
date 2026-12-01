@@ -1,9 +1,9 @@
-// Shared state of the report pages: the filter bar (owner, period, comparison, unit), the
+// Shared state of the report pages: the filter bar (owner, period, comparison), the
 // report model cached per project revision, and click-through into Tapahtumat.
 import { Model, targetMatches, type RowFilter } from "../analytics/measures";
 import { compileRules, decidedTransactions } from "../engine/categorize";
 import type { LedgerRow } from "../engine/types";
-import { latestMonth, resolvePeriod, type Comparison, type Period, type Preset } from "../analytics/period";
+import { latestMonth, PRESETS, resolvePeriod, type Period, type Preset } from "../analytics/period";
 import type { Session } from "./session";
 
 export interface ReportFilters {
@@ -11,9 +11,6 @@ export interface ReportFilters {
   owner: string;
   preset: Preset;
   custom: Period;
-  comparison: Comparison;
-  /** Show balances in thousands (true) or euros. */
-  thousands: boolean;
   /** What the report compares with: the same period a year earlier, the targets, or nothing. */
   vs: "prevYear" | "target" | "none";
 }
@@ -37,8 +34,6 @@ function load(): ReportFilters {
     owner: "",
     preset: "thisYear",
     custom: { from: "", to: "" },
-    comparison: "prevMonth",
-    thousands: true,
     vs: "prevYear",
   };
   try {
@@ -49,6 +44,11 @@ function load(): ReportFilters {
   }
 }
 
+type View = Pick<ReportFilters, "owner" | "custom"> & { preset: string; vs?: string };
+const sameView = (a: View, b: View): boolean =>
+  a.owner === b.owner && a.preset === b.preset && a.custom.from === b.custom.from && a.custom.to === b.custom.to && a.vs === b.vs;
+const VS: ReportFilters["vs"][] = ["prevYear", "target", "none"];
+
 export class ReportState {
   filters: ReportFilters = load();
   drill: Drill | null = null;
@@ -58,14 +58,31 @@ export class ReportState {
   constructor(readonly session: Session) {}
 
   /**
-   * Another project opened: no member, no custom period and no click-through from the old one. Called by main.ts
-   * next to flow.reset(), not for the first project after a page load (a restored working copy
-   * keeps its stored member).
+   * Another project is shown. It brings the member, the period and the comparison it was last looked at with
+   * (stored in the project, so they follow the file to another browser). A project that has none:
+   * `fresh` (opened, created, the sample) starts with no member, no custom period and no
+   * click-through from the old one; the working copy restored after a page load keeps what this
+   * browser stored. Called by main.ts next to flow.reset().
    */
+  projectChanged(fresh: boolean): void {
+    if (fresh) this.drill = null;
+    const v = this.session.state?.project?.getSettings().reportView ?? null;
+    const view = v
+      ? {
+          owner: v.owner,
+          preset: (PRESETS as string[]).includes(v.preset) ? (v.preset as Preset) : this.filters.preset,
+          custom: { ...v.custom },
+          vs: VS.find((x) => x === v.vs) ?? this.filters.vs,
+        }
+      : fresh
+        ? { owner: "", preset: this.filters.preset, custom: { from: "", to: "" }, vs: this.filters.vs }
+        : null;
+    if (view && !sameView(view, this.filters)) this.apply(view, false);
+  }
+
+  /** Another project opened: as projectChanged(true). */
   resetProject(): void {
-    this.drill = null;
-    const { owner, custom } = this.filters;
-    if (owner !== "" || custom.from !== "" || custom.to !== "") this.set({ owner: "", custom: { from: "", to: "" } });
+    this.projectChanged(true);
   }
 
   subscribe(fn: () => void): void {
@@ -73,11 +90,32 @@ export class ReportState {
   }
 
   set(patch: Partial<ReportFilters>): void {
+    this.apply(patch, true);
+  }
+
+  /**
+   * Takes the new filters, keeps them in this browser and tells the screens. `store`: a new member,
+   * period or comparison is also written to the project (which then has unsaved changes, like any setting).
+   */
+  private apply(patch: Partial<ReportFilters>, store: boolean): void {
     this.filters = { ...this.filters, ...patch };
     try {
       localStorage.setItem(KEY, JSON.stringify(this.filters));
     } catch {
       // per-viewer convenience only
+    }
+    const { owner, preset, custom, vs } = this.filters;
+    const project = this.session.state?.project;
+    const stored = project?.getSettings().reportView ?? null;
+    if (store && project && !(stored && sameView(stored, this.filters))) {
+      const before = this.session.state.revision;
+      this.session.change((p) => p.setSettings({ reportView: { owner, preset, custom: { ...custom }, vs } }));
+      // the rows did not change: the model built for them stays
+      const now = this.session.state.revision;
+      if (this.cache?.revision === before) this.cache.revision = now;
+      if (this.decided?.revision === before) this.decided.revision = now;
+      // the change to the project already redraws the screens
+      if (now !== before) return;
     }
     for (const fn of this.listeners) fn();
   }

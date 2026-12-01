@@ -191,6 +191,18 @@ describe("profile editor", () => {
         ["filesReadyFootOne", "filesReadyFoot"],
         ["toastFilesOne", "toastFiles"],
         ["nFilesOne", "nFiles"],
+        // counts of rows in the import steps
+        ["nRowsOne", "nRows"],
+        ["inGroupsOne", "inGroups"],
+        ["problemRowsOne", "problemRows"],
+        ["importSumRowsOne", "importSumRows"],
+        ["importSumDupsOne", "importSumDups"],
+        ["toastTitleOne", "toastTitle"],
+        ["toastFixesOne", "toastFixes"],
+        ["toastLateOne", "toastLate"],
+        ["toastDupsOne", "toastDups"],
+        ["fileNewRowsOne", "fileNewRows"],
+        ["toFixOne", "toFix"],
       ] as const) {
         expect(plural(1, one, many, { rows: 3 })).not.toMatch(/\(s\)|\{/);
         expect(plural(2, one, many, { rows: 3 })).not.toMatch(/\(s\)|\{/);

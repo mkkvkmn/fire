@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { defaultProfile } from "../engine/profiles";
 import { Project } from "../storage/project";
 import { loadSqlJs } from "../storage/sqljs";
-import { addRule, importFile, rebuildLedger } from "./service";
+import { addRule, importFile, rebuildLedger, reviewData } from "./service";
 import { Staging } from "./staging";
 
 let SQL: SqlJsStatic;
@@ -90,6 +90,74 @@ describe("staging", () => {
     const res = s.commit(p);
     expect(res.duplicatesLeftOut).toBe(1);
     expect(p.getLedger().filter((r) => r.description === "Prisma")).toHaveLength(1);
+  });
+
+  it("re-imports a file that got more rows: only the new rows are added, under the same name", () => {
+    const p = project();
+    importFile(p, "bank.csv", FILE, bank);
+    rebuildLedger(p);
+    const s = new Staging();
+    // the same file with two rows added; one looks like a stored row (same day, amount and payee)
+    const grown = enc([...new TextDecoder().decode(FILE).split("\n"), "1.2.2024;-5,00;Prisma;kahvi", "9.2.2024;-7,50;Kioski;"]);
+    s.add(p, [{ name: "bank.csv", bytes: grown }]);
+    expect(s.files.map((f) => [f.rows.length, f.already])).toEqual([[2, 2]]);
+    expect(s.preview(p).duplicates).toEqual([]);
+    expect(s.commit(p)).toMatchObject({ files: 1, rows: 2, duplicatesLeftOut: 0 });
+    expect(p.getLedger()).toHaveLength(4);
+    expect(p.getLedger().filter((r) => r.description === "Prisma")).toHaveLength(2);
+    // a third import of the same grown file adds nothing
+    s.add(p, [{ name: "bank.csv", bytes: grown }]);
+    expect(s.files.map((f) => [f.rows.length, f.already])).toEqual([[0, 4]]);
+  });
+
+  it("replaces a staged file when a file of the same name is added again (a corrected copy)", () => {
+    const p = project();
+    const s = new Staging();
+    const bad = enc(["Päivä;Summa;Saaja;Viesti", "31.20.2024;-5,00;Prisma;ruoka", "3.2.2024;2000;Palkka;"]);
+    s.add(p, [
+      { name: "bank.csv", bytes: bad },
+      { name: "bank_other.csv", bytes: enc(["Päivä;Summa;Saaja;Viesti", "4.2.2024;-1,00;Kioski;"]) },
+    ]);
+    const pay = s.stagedRows().find((r) => r.fields.description === "Palkka")!;
+    const gone = s.stagedRows().find((r) => r.fields.description === "Prisma")!;
+    s.setFix({ id: "k1", txId: pay.txId, class: "tulot", category: "ansiotulot" });
+    s.setFix({ id: "k2", txId: gone.txId, class: "menot", category: "ruoka" });
+    s.add(p, [{ name: "bank.csv", bytes: FILE }]);
+    // the corrected copy takes the place of the first one; the other file stays
+    expect(s.files.map((f) => [f.name, f.rows.length, f.problems.length])).toEqual([
+      ["bank.csv", 2, 0],
+      ["bank_other.csv", 1, 0],
+    ]);
+    // a korjaus stays when its row is in the new copy too, and goes with a row that is not
+    expect(s.fixes.map((f) => f.id)).toEqual(["k1"]);
+    expect(s.commit(p)).toMatchObject({ files: 2, rows: 3 });
+  });
+
+  it("leaves out a stored unreadable row when its file is imported again without it (the corrected file)", () => {
+    const p = project();
+    const bad = enc(["Päivä;Summa;Saaja;Viesti", "31.20.2024;-5,00;Prisma;ruoka", "3.2.2024;2000;Palkka;"]);
+    importFile(p, "bank.csv", bad, bank);
+    rebuildLedger(p);
+    expect(reviewData(p).invalid).toHaveLength(1);
+    const s = new Staging();
+    // the same broken file again: the row is still in it, so it stays to be decided
+    s.add(p, [{ name: "bank.csv", bytes: bad }]);
+    expect(s.supersededInvalid(p)).toEqual([]);
+    // the corrected file: the broken row is not in it any more
+    s.add(p, [{ name: "bank.csv", bytes: FILE }]);
+    expect(s.supersededInvalid(p)).toEqual(reviewData(p).invalid.map((r) => r.txId));
+    // a file with another name says nothing about it
+    const other = new Staging();
+    other.add(p, [{ name: "bank_2.csv", bytes: FILE }]);
+    expect(other.supersededInvalid(p)).toEqual([]);
+    expect(s.commit(p)).toMatchObject({ files: 1, rows: 1 });
+    expect(reviewData(p).invalid).toEqual([]);
+    expect(
+      p
+        .getLedger()
+        .map((r) => r.description)
+        .sort(),
+    ).toEqual(["Palkka", "Prisma"]);
   });
 
   it("adds late rows to a locked month unless skipped", () => {

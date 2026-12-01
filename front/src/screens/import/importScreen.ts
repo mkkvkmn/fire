@@ -42,6 +42,11 @@ const ACCEPT = ".csv,.txt,.tsv,.xlsx,.xls,.xlsm";
 /** Rows (staged rows, groups) a table draws at first and adds per "Show more". */
 const PAGE = 50;
 
+/** "5 riviä 2 ryhmässä", with the singular of each word for a count of one. */
+function rowsInGroups(rows: number, groups: number): string {
+  return `${plural(rows, "nRowsOne", "nRows", { n: formatCount(rows) })} ${plural(groups, "inGroupsOne", "inGroups", { n: formatCount(groups) })}`;
+}
+
 type Quick = "all" | "fixed" | "dup" | "late";
 
 export class ImportScreen {
@@ -49,10 +54,13 @@ export class ImportScreen {
   private editor: { key: number; profileId?: string; ed: ProfileEditor } | null = null;
   /** Group whose Luo luokittelusääntö button opened the rule editor (Asetukset); the focus returns to it. */
   private ruleFor: { key: string; id: string; act: string; index: number } | null = null;
-  /** "Luokiteltu tässä tuonnissa" shows its groups. */
+  /** The list of the new classified rows shows its groups (closed until asked, so the Next button stays in view). */
   private showClassified = false;
   /** How many classified lines are drawn ("Näytä lisää" adds a page). */
   private classifiedLimit = PAGE;
+  /** The list of the rows the project already has shows its groups (closed until asked: it is not what this import adds). */
+  private showOld = false;
+  private oldLimit = PAGE;
   /** The last rule saved here: its number, and the rows and groups it took off the list (until the page is left). */
   private lastSaved: { id: string; rows: number; groups: number } | null = null;
   /** Search over the Luokittelu groups, and how many of the matching groups are drawn. */
@@ -92,6 +100,12 @@ export class ImportScreen {
       "toggle",
       (e) => {
         const el = e.target as HTMLDetailsElement;
+        if (el.matches?.("[data-classified-old]")) {
+          if (el.open === this.showOld) return;
+          this.showOld = el.open;
+          if (el.open) this.redraw();
+          return;
+        }
         if (!el.matches?.("[data-classified]") || el.open === this.showClassified) return;
         this.showClassified = el.open;
         if (el.open) this.redraw();
@@ -205,6 +219,8 @@ export class ImportScreen {
     this.groupLimit = PAGE;
     this.classifiedLimit = PAGE;
     this.showClassified = false;
+    this.showOld = false;
+    this.oldLimit = PAGE;
     this.lastSaved = null;
   }
 
@@ -254,10 +270,7 @@ export class ImportScreen {
     const stagedRows = st.files
       .map((f) => {
         const needs = f.profileId === "" || f.error !== "";
-        const extra = [
-          f.already > 0 ? fmt("alreadyRows", { n: f.already }) : "",
-          f.problems.length > 0 ? fmt("problemRows", { n: f.problems.length }) : "",
-        ].filter(Boolean);
+        const extra = [f.problems.length > 0 ? plural(f.problems.length, "problemRowsOne", "problemRows") : ""].filter(Boolean);
         const problem = fileProblemText(f.bytes);
         return html`<tr class="${needs ? "needs" : ""}" data-find="${find(f.name, f.profileId)}" data-rank="-1">
           <td class="f-name">
@@ -267,7 +280,15 @@ export class ImportScreen {
           <td class="f-profile ${f.profileId ? "" : "muted"}">
             ${f.profileId ? (profiles.get(f.profileId) ?? f.profileId) : t("notRecognised")}
           </td>
-          <td class="num f-rows ${f.profileId ? "" : "muted"}">${f.profileId && !f.error ? formatCount(f.rows.length) : ""}</td>
+          <td class="num f-rows ${f.profileId ? "" : "muted"}">
+            ${raw(
+              f.profileId && !f.error
+                ? html`${plural(f.rows.length, "fileNewRowsOne", "fileNewRows", { n: formatCount(f.rows.length) })}${raw(
+                    f.already > 0 ? html`<div class="small muted">${fmt("fileOldRows", { n: formatCount(f.already) })}</div>` : "",
+                  )}`
+                : "",
+            )}
+          </td>
           <td class="f-status">${raw(status(f))}</td>
           <td class="num row-actions">
             <a class="btn sm ${needs ? "primary" : ""}" href="#/import/files/edit/${f.key}">${raw(icon("pencil"))}${t("edit")}</a>
@@ -334,7 +355,7 @@ export class ImportScreen {
                   </tbody>
                 </table>
               </div>
-              ${raw(st.empty ? "" : html`<div class="actions card-foot"><span class="small muted">${plural(ready.length, "filesReadyFootOne", "filesReadyFoot", { rows: formatCount(nRows) })}</span></div>`)}
+              ${raw(st.empty ? "" : html`<div class="actions card-foot"><span class="small muted">${plural(ready.length, "filesReadyFootOne", "filesReadyFoot", { rows: plural(nRows, "nRowsOne", "nRows", { n: formatCount(nRows) }) })}</span></div>`)}
               ${raw(
                 imported.length > RECENT_FILES
                   ? html`<div class="actions card-foot" data-fmore ${raw(fq ? "hidden" : "")}>
@@ -379,7 +400,7 @@ export class ImportScreen {
     const b = back ? html`<a class="btn" href="#/import/${back}">${raw(icon("arrowL"))}${t("back")}</a>` : "";
     if (to === "done") return "";
     const n = counts[here];
-    return html`<div class="actions flow-next">
+    return html`<div class="actions flow-next import-bar">
       ${raw(b)}<span class="grow"></span>
       <a class="btn primary" href="#/import/${to}"
         >${fmt("nextStep", { step: t(STEP_LABEL[to]).toLowerCase() })}${raw(n > 0 ? html`<span class="badge">${plural(n, "openTasksOne", "openTasks")}</span>` : "")}</a
@@ -511,6 +532,28 @@ export class ImportScreen {
     const unread = this.ctx!.counts.files;
     const filesLink = html`<a href="#/import/files">${t(STEP_LABEL.files)}</a>`;
     const unreadBody = raw(fmt(unread === 1 ? "filesUnreadBodyOne" : "filesUnreadBody", { link: filesLink }));
+    // what the files hold, in one sentence whose numbers add up: new rows, rows the project has, broken rows
+    const staged = this.flow.stagedCounts();
+    const total = staged.fresh + staged.already + staged.unreadable;
+    const parts = [
+      staged.fresh ? plural(staged.fresh, "classifyPartNewOne", "classifyPartNew", { n: formatCount(staged.fresh) }) : "",
+      staged.already ? plural(staged.already, "classifyPartOldOne", "classifyPartOld", { n: formatCount(staged.already) }) : "",
+      staged.unreadable ? plural(staged.unreadable, "classifyPartBadOne", "classifyPartBad", { n: formatCount(staged.unreadable) }) : "",
+    ].filter(Boolean);
+    const listed = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} ${t("classifyAnd")} ${parts[parts.length - 1]}` : (parts[0] ?? "");
+    const sumKey = total === 1 ? "classifySumOne" : staged.files > 1 ? "classifySumFiles" : "classifySumFile";
+    const sum = html`<div class="small">${fmt(sumKey, { n: formatCount(total), parts: listed })}</div>`;
+    // a new row whose date or amount does not read is no "classified" row: Tarkistukset shows it and how to correct it
+    const unreadable =
+      staged.unreadable > 0
+        ? html`<div class="small">
+            ${raw(
+              fmt(staged.unreadable === 1 ? "classifyBadOne" : "classifyBad", {
+                next: html`<a href="#/import/fixes">${t(STEP_LABEL.fixes)}</a>`,
+              }),
+            )}
+          </div>`
+        : "";
     // one status callout per step: the groups to do, with the unread files as its second line
     const todo =
       groups.length > 0
@@ -518,8 +561,9 @@ export class ImportScreen {
             ${raw(icon("alert"))}
             <div>
               <b>${plural(groups.length, "openTasksOne", "openTasks")}</b>
-              <div class="small">${fmt("classifyTodo", { r: rows, g: groups.length })}</div>
+              <div class="small">${fmt("classifyTodo", { rows: rowsInGroups(rows, groups.length) })}</div>
               ${raw(unread > 0 ? html`<div class="small">${plural(unread, "filesUnreadOne", "filesUnread")}. ${unreadBody}</div>` : "")}
+              ${raw(unreadable)}
             </div>
           </div>`
         : unread > 0
@@ -530,7 +574,7 @@ export class ImportScreen {
                 <div class="small">${unreadBody}</div>
               </div>
             </div>`
-          : this.flow.staging.stagedRows().length === 0
+          : staged.fresh + staged.unreadable + staged.already === 0
             ? html`<div class="note todo">
                 ${raw(icon("info"))}
                 <div>
@@ -538,13 +582,21 @@ export class ImportScreen {
                   <div class="small">${raw(fmt("classifyNothingBody", { link: filesLink }))}</div>
                 </div>
               </div>`
-            : html`<div class="note ok todo">
-                ${raw(icon("check"))}
-                <div>
-                  <b>${t("classifyDone")}</b>
-                  <div class="small">${t("classifyDoneBody")}</div>
-                </div>
-              </div>`;
+            : staged.fresh === 0
+              ? html`<div class="note todo">
+                  ${raw(icon("info"))}
+                  <div>
+                    <b>${t("classifyNoNew")}</b>
+                    ${raw(sum)} ${raw(unreadable)}
+                  </div>
+                </div>`
+              : html`<div class="note ok todo">
+                  ${raw(icon("check"))}
+                  <div>
+                    <b>${t("classifyDone")}</b>
+                    ${raw(sum)} ${raw(unreadable)}
+                  </div>
+                </div>`;
     // the explainer is a disclosure, as Reserved names in Settings: the status callout leads
     const info = html`<details class="explain">
       <summary>${t("classifyInfoTitle")}</summary>
@@ -590,12 +642,26 @@ export class ImportScreen {
           ${raw(showMoreFoot(shown.length, matching, "showingGroups", ["imp", "moreGroups"]))}
         </section>`
       : "";
-    const classified = this.classifiedCard(this.flow.classifiedLines(groups));
+    const newLines = this.flow.classifiedLines(groups);
+    // the new rows first, open while they are few and nothing waits; the rows the project already has after them, closed
+    const classified = this.classifiedCard(newLines) + this.oldCard(this.flow.oldLines);
     return html`${raw(todo)}${raw(info)}${raw(classified)}${raw(table)}${raw(this.next("fixes", "files"))}`;
   }
 
-  /** The head of a Luokittelu groups table. */
-  private groupHead(): string {
+  /** The head of a Luokittelu groups table; the classified lists have a column for the class. */
+  private groupHead(classified = false): string {
+    // a classified list is narrower, so it fits its card: the details go under the description, the first date is left out
+    if (classified)
+      return html`<thead>
+        <tr>
+          <th>${t("colDescription")} · ${t("colInfo")}</th>
+          <th>${t("colAccount")}</th>
+          <th class="num">${t("colRows")}</th>
+          <th class="num">${t("colTotal")}</th>
+          <th>${t("colClassification")}</th>
+          <th></th>
+        </tr>
+      </thead>`;
     return html`<thead>
       <tr>
         <th>${t("colDescription")}</th>
@@ -609,7 +675,7 @@ export class ImportScreen {
     </thead>`;
   }
 
-  /** A group's cells before its buttons, the same in both Luokittelu tables. */
+  /** A group's cells before its buttons in the waiting table. */
   private groupCells(g: RowGroup): string {
     return html`<td>${g.description || t("unnamed")}</td>
       <td class="muted">${g.info}</td>
@@ -619,26 +685,90 @@ export class ImportScreen {
       <td>${formatDate(g.first)}</td>`;
   }
 
-  /** "Luokiteltu tässä tuonnissa": a summary line on top of the waiting list, its groups shown on request. */
+  /** A group's cells before its class and buttons in a classified list (see groupHead). */
+  private doneCells(g: RowGroup): string {
+    return html`<td class="done-what">
+        ${g.description || t("unnamed")}${raw(g.info ? html`<div class="small muted">${g.info}</div>` : "")}
+      </td>
+      <td>${g.account}</td>
+      <td class="num">${formatCount(g.rows.length)}</td>
+      <td class="num">${formatMoney(g.total)}</td>`;
+  }
+
+  /**
+   * The new rows that a rule decides: a summary line on top of the waiting list, its groups shown on request.
+   */
   private classifiedCard(lines: ClassifiedLine[]): string {
     if (lines.length === 0) return "";
+    const s = this.lastSaved;
+    const last = s ? html`<span class="small">${fmt("ruleSavedNote", { id: s.id, rows: rowsInGroups(s.rows, s.groups) })}</span>` : "";
+    return this.linesCard(lines, {
+      attr: "data-classified",
+      title: "classifiedTitle",
+      open: this.showClassified,
+      limit: this.classifiedLimit,
+      more: "moreClassified",
+      table: "done-groups",
+      beside: last,
+      note: "",
+    });
+  }
+
+  /** The rows of the files that the project already has: closed until asked, with a line for the rows no rule decides. */
+  private oldCard(lines: ClassifiedLine[]): string {
+    if (lines.length === 0) return "";
+    const a = this.flow.alreadyStats;
+    // where the rows that are not in the list went, so the numbers add up with the callout above
+    const notes = [
+      a.fixed ? plural(a.fixed, "classifiedAlsoFixedOne", "classifiedAlsoFixed", { n: formatCount(a.fixed) }) : "",
+      a.out ? plural(a.out, "classifiedAlsoOutOne", "classifiedAlsoOut", { n: formatCount(a.out) }) : "",
+      a.other ? plural(a.other, "classifiedAlsoOtherOne", "classifiedAlsoOther", { n: formatCount(a.other) }) : "",
+    ].filter(Boolean);
+    return this.linesCard(lines, {
+      attr: "data-classified-old",
+      title: "classifiedOldTitle",
+      open: this.showOld,
+      limit: this.oldLimit,
+      more: "moreOld",
+      table: "old-groups",
+      beside: "",
+      note: notes.join(" "),
+    });
+  }
+
+  /** A closable card of classified lines: one line per group and rule, with the rule's buttons. */
+  private linesCard(
+    lines: ClassifiedLine[],
+    o: {
+      attr: "data-classified" | "data-classified-old";
+      title: "classifiedTitle" | "classifiedOldTitle";
+      open: boolean;
+      limit: number;
+      more: "moreClassified" | "moreOld";
+      table: "done-groups" | "old-groups";
+      beside: string;
+      note: string;
+    },
+  ): string {
     const rows = lines.reduce((n, l) => n + l.group.rows.length, 0);
     const groups = new Set(lines.map((l) => l.group.key)).size;
-    const open = this.showClassified;
-    const s = this.lastSaved;
-    const last = s
-      ? html`<span class="small">${fmt("ruleSavedNote", { id: s.id, r: formatCount(s.rows), g: formatCount(s.groups) })}</span>`
-      : "";
+    // its own line under the title: beside it, it was squeezed to a column of words on a phone
+    const note =
+      o.note && o.open
+        ? html`<div class="note small">
+            ${raw(icon("info"))}
+            <div>${o.note}</div>
+          </div>`
+        : "";
     const body = lines
-      .slice(0, this.classifiedLimit)
+      .slice(0, o.limit)
       .map(({ group: g, rule: r }) => {
         const cls = [r.class, r.category, r.subCategory].filter(Boolean).join(" › ");
         return html`<tr class="done" data-g="${g.key}" data-id="${r.id}">
-          ${raw(this.groupCells(g))}
+          ${raw(this.doneCells(g))}
+          <td class="small done-class">${cls}</td>
           <td class="num">
             <div class="done-cell">
-              <span class="done-by">${raw(icon("check"))}${fmt("groupDoneBy", { id: r.id })}</span>
-              <span class="small muted">${cls}</span>
               <span class="done-acts">
                 <button
                   type="button"
@@ -648,7 +778,7 @@ export class ImportScreen {
                   data-id="${r.id}"
                   aria-label="${fmt("editRuleAria", { id: r.id })}"
                 >
-                  ${t("editRule")}
+                  ${raw(icon("pencil"))}${fmt("groupDoneBy", { id: r.id })}
                 </button>
                 <button type="button" class="sm" data-imp="ruleOpen" data-g="${g.key}" data-id="${r.id}">${t("newRule")}</button>
               </span>
@@ -658,23 +788,22 @@ export class ImportScreen {
       })
       .join("");
     // the table is drawn only while open: 100 000 rows can make thousands of lines
-    const table = open
+    const table = o.open
       ? html`<div class="table-wrap">
-            <table class="groups done-groups">
-              ${raw(this.groupHead())}
+            <table class="groups done-groups ${o.table === "old-groups" ? "old-groups" : "new-groups"}">
+              ${raw(this.groupHead(true))}
               <tbody>
                 ${raw(body)}
               </tbody>
             </table>
           </div>
-          ${raw(showMoreFoot(Math.min(this.classifiedLimit, lines.length), lines.length, "showingGroups", ["imp", "moreClassified"]))}`
+          ${raw(showMoreFoot(Math.min(o.limit, lines.length), lines.length, "showingGroups", ["imp", o.more]))}`
       : "";
-    return html`<details class="card task ok classified-card" data-classified ${raw(open ? "open" : "")}>
+    return html`<details class="card task ok classified-card" ${raw(o.attr)} ${raw(o.open ? "open" : "")}>
       <summary>
-        ${raw(icon("check"))}<span class="title">${fmt("classifiedTitle", { r: formatCount(rows), g: formatCount(groups) })}</span
-        >${raw(last)}
+        ${raw(icon("check"))}<span class="title">${fmt(o.title, { rows: rowsInGroups(rows, groups) })}</span>${raw(o.beside)}
       </summary>
-      ${raw(table)}
+      ${raw(note)}${raw(table)}
     </details>`;
   }
 
@@ -684,7 +813,8 @@ export class ImportScreen {
    */
   private openRule(key: string, ruleId = ""): void {
     const before = this.flow.ordered(this.flow.data().groups);
-    const done = ruleId ? this.flow.classifiedLines(before).find((l) => l.group.key === key && l.rule.id === ruleId)?.group : undefined;
+    const lines = ruleId ? [...this.flow.classifiedLines(before), ...this.flow.oldLines] : [];
+    const done = lines.find((l) => l.group.key === key && l.rule.id === ruleId)?.group;
     const g = done ?? before.find((x) => x.key === key);
     if (!g) return;
     this.ruleFor = { key, id: ruleId, act: "ruleOpen", index: before.indexOf(g) };
@@ -766,7 +896,9 @@ export class ImportScreen {
     const lateRows = [...stagedLate, ...review.late];
     const tasks: string[] = [];
     if (lateRows.length)
-      tasks.push(html`<li>${raw(fmt("taskLate", { link: html`<a href="#late">${fmt("nRows", { n: lateRows.length })}</a>` }))}</li>`);
+      tasks.push(
+        html`<li>${raw(fmt("taskLate", { link: html`<a href="#late">${plural(lateRows.length, "nRowsOne", "nRows")}</a>` }))}</li>`,
+      );
     if (review.failedFixes.length)
       tasks.push(
         html`<li>
@@ -779,9 +911,12 @@ export class ImportScreen {
           ${raw(fmt("taskDuplicates", { link: html`<a href="#dups">${plural(review.duplicateGroups.length, "nGroupsOne", "nGroups")}</a>` }))}
         </li>`,
       );
-    if (review.invalid.length)
+    const unreadable = review.invalid.length + st.unreadableRows().length;
+    if (unreadable)
       tasks.push(
-        html`<li>${raw(fmt("taskInvalid", { link: html`<a href="#invalid">${fmt("nRows", { n: review.invalid.length })}</a>` }))}</li>`,
+        html`<li>
+          ${raw(fmt("taskInvalid", { link: html`<a href="#invalid">${plural(unreadable, "problemRowsOne", "problemRows")}</a>` }))}
+        </li>`,
       );
     const waiting = st.openFiles().length;
     if (waiting)
@@ -792,11 +927,17 @@ export class ImportScreen {
     if (uncategorised && !st.empty)
       tasks.push(
         html`<li>
-          ${raw(fmt("taskUncategorised", { link: html`<a href="#/import/classify">${fmt("nRows", { n: uncategorised })}</a>` }))}
+          ${raw(
+            fmt(uncategorised === 1 ? "taskUncategorisedOne" : "taskUncategorised", {
+              link: html`<a href="#/import/classify">${plural(uncategorised, "nRowsOne", "nRows")}</a>`,
+            }),
+          )}
         </li>`,
       );
-    if (!st.empty) tasks.push(html`<li>${raw(fmt("taskApprove", { b: html`<b>${t("importRows")}</b>` }))}</li>`);
-    const count = this.ctx!.counts.fixes + waiting + (st.empty ? 0 : 1);
+    // approving is a step only when there is a row to import
+    const toImport = data.preview.rows.length > 0;
+    if (toImport) tasks.push(html`<li>${raw(fmt("taskApprove", { b: html`<b>${t("importRows")}</b>` }))}</li>`);
+    const count = this.ctx!.counts.fixes + waiting + (toImport ? 1 : 0);
     const todo = tasks.length
       ? html`<div class="note warn todo">
           ${raw(icon("alert"))}
@@ -835,7 +976,7 @@ export class ImportScreen {
       ownerSection(this.project, this.flow.staging),
       dupSection(this.project, review.duplicateGroups),
       orphanSection(review.failedFixes),
-      invalidSection(this.project, review.invalid),
+      invalidSection(this.project, st, review.invalid),
       lateSection(this.project, this.flow.staging, stagedLate, review.late),
     ].join("");
     const preview = st.empty ? "" : this.previewSection();
@@ -845,14 +986,16 @@ export class ImportScreen {
       : 0;
     const dupOut = data.preview.duplicates.filter((d) => !st.keepDuplicates.has(d.newRow.txId)).length;
     const bar = st.empty
-      ? html`<div class="actions flow-next">
+      ? html`<div class="actions flow-next import-bar">
           <a class="btn" href="#/import/classify">${raw(icon("arrowL"))}${t("back")}</a><span class="grow"></span>
           <span class="small muted">${t("nothingStaged")}</span><a class="btn primary" href="#/overview">${t("toOverview")}</a>
         </div>`
       : html`<div class="actions flow-next import-bar">
           <a class="btn" href="#/import/classify">${raw(icon("arrowL"))}${t("back")}</a><span class="grow"></span>
-          <span class="small muted">${fmt("importSummary", { n: formatCount(nAdd), d: dupOut })}</span>
-          <button type="button" class="primary" data-imp="commit">
+          <span class="small muted"
+            >${nAdd > 0 || dupOut > 0 ? `${plural(nAdd, "importSumRowsOne", "importSumRows", { n: formatCount(nAdd) })} · ${plural(dupOut, "importSumDupsOne", "importSumDups")}` : t("nothingStaged")}</span
+          >
+          <button type="button" class="primary" data-imp="commit" ${raw(nAdd > 0 ? "" : "disabled")}>
             ${raw(icon("check"))}${fmt("importRowsN", { n: formatCount(nAdd) })}
           </button>
         </div>`;
@@ -970,7 +1113,7 @@ export class ImportScreen {
       : "";
     return (
       html`<tr class="${fix ? "fixed" : ""} ${dup ? "dup" : ""}">
-        <td class="num">${formatDate(r.date)}</td>
+        <td class="num c-date">${formatDate(r.date)}</td>
         <td>${r.description}</td>
         <td class="muted">${r.info}</td>
         <td>${r.account}</td>
@@ -1021,7 +1164,8 @@ export class ImportScreen {
         (p, i) =>
           html`<div class="rule-form split-part" data-part="${i}">
             <label class="field"
-              >${i === 0 ? t("colAmount") : ""}<input
+              ><span class="part-label ${i === 0 ? "" : "repeat"}">${t("colAmount")}</span
+              ><input
                 class="num"
                 data-partf="amount"
                 data-i="${i}"
@@ -1030,18 +1174,22 @@ export class ImportScreen {
                 aria-label="${t("colAmount")}"
             /></label>
             <label class="field"
-              >${i === 0 ? t("fieldClass") : ""}<select data-rule-class data-partf="class" data-i="${i}" aria-label="${t("fieldClass")}">
+              ><span class="part-label ${i === 0 ? "" : "repeat"}">${t("fieldClass")}</span
+              ><select data-rule-class data-partf="class" data-i="${i}" aria-label="${t("fieldClass")}">
                 ${raw(CLASSES.map((c) => opt(c, t(CLASS_LABEL[c]!), p.class === c)).join(""))}
               </select></label
             >
             <div class="field">
-              ${i === 0 ? t("fieldCategory") : ""}${raw(combo("main", p.category, { placeholder: t("searchOrAdd"), label: t("fieldCategory") }))}
+              <span class="part-label ${i === 0 ? "" : "repeat"}">${t("fieldCategory")}</span
+              >${raw(combo("main", p.category, { placeholder: t("searchOrAdd"), label: t("fieldCategory") }))}
             </div>
             <div class="field">
-              ${i === 0 ? t("fieldSubCategory") : ""}${raw(combo("sub", p.subCategory, { placeholder: t("searchOrAdd"), label: t("fieldSubCategory") }))}
+              <span class="part-label ${i === 0 ? "" : "repeat"}">${t("fieldSubCategory")}</span
+              >${raw(combo("sub", p.subCategory, { placeholder: t("searchOrAdd"), label: t("fieldSubCategory") }))}
             </div>
             <label class="field"
-              >${i === 0 ? t("memberLabel") : ""}<select data-partf="owner" data-i="${i}" aria-label="${t("memberLabel")}">
+              ><span class="part-label ${i === 0 ? "" : "repeat"}">${t("memberLabel")}</span
+              ><select data-partf="owner" data-i="${i}" aria-label="${t("memberLabel")}">
                 ${raw(opt("", t("asAccount"), !p.owner) + ms.map((m) => opt(m, m, p.owner === m)).join(""))}
               </select></label
             >
@@ -1081,6 +1229,13 @@ export class ImportScreen {
 
   private commit(): void {
     const st = this.flow.staging;
+    // nothing to import: the button is disabled; this guards a click that still gets here
+    const d = this.flow.data().preview;
+    if (
+      d.rows.length === 0 ||
+      d.duplicates.filter((x) => !st.keepDuplicates.has(x.newRow.txId)).length >= new Set(d.rows.map((r) => r.txId)).size
+    )
+      return;
     let res: ReturnType<typeof st.commit> | undefined;
     this.session.change((p) => {
       res = st.commit(p);
@@ -1094,12 +1249,12 @@ export class ImportScreen {
     this.flow.touch();
     const r = res;
     showToast(
-      fmt("toastTitle", { n: formatCount(r.rows) }),
+      plural(r.rows, "toastTitleOne", "toastTitle", { n: formatCount(r.rows) }),
       [
         plural(r.files, "toastFilesOne", "toastFiles"),
-        r.fixes ? fmt("toastFixes", { n: r.fixes }) : "",
-        r.late ? fmt("toastLate", { n: r.late }) : "",
-        r.duplicatesLeftOut ? fmt("toastDups", { n: r.duplicatesLeftOut }) : "",
+        r.fixes ? plural(r.fixes, "toastFixesOne", "toastFixes") : "",
+        r.late ? plural(r.late, "toastLateOne", "toastLate") : "",
+        r.duplicatesLeftOut ? plural(r.duplicatesLeftOut, "toastDupsOne", "toastDups") : "",
         t("toastUpdated"),
       ]
         .filter(Boolean)
@@ -1231,10 +1386,17 @@ export class ImportScreen {
         break;
       }
       case "moreClassified": {
-        const before = this.root.querySelectorAll("table.done-groups tbody > tr").length;
+        const before = this.root.querySelectorAll("table.new-groups tbody > tr").length;
         this.classifiedLimit += PAGE;
         this.redraw();
-        refocusShowMore(this.root, '[data-imp="moreClassified"]', "table.done-groups", before);
+        refocusShowMore(this.root, '[data-imp="moreClassified"]', "table.new-groups", before);
+        break;
+      }
+      case "moreOld": {
+        const before = this.root.querySelectorAll("table.old-groups tbody > tr").length;
+        this.oldLimit += PAGE;
+        this.redraw();
+        refocusShowMore(this.root, '[data-imp="moreOld"]', "table.old-groups", before);
         break;
       }
       case "fixOpen":

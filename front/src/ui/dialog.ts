@@ -5,8 +5,17 @@
 import { html, raw } from "./html";
 import { t } from "./texts";
 
-/** Opens a modal dialog; resolves the text input's value ("" without one) on OK, or null. */
-function open(body: string, okLabel: string, danger: boolean): Promise<string | null> {
+/** What a dialog was closed with: the first text input's value ("" without one), and every named field's. */
+interface Answer {
+  text: string;
+  fields: Record<string, string>;
+}
+
+/**
+ * Opens a modal dialog; resolves its fields' values on OK, or null. `setup` wires the body's own
+ * controls (a list under a field) before the dialog opens.
+ */
+function open(body: string, okLabel: string, danger: boolean, setup?: (d: HTMLElement) => void): Promise<Answer | null> {
   return new Promise((resolve) => {
     const d = document.createElement("dialog");
     d.className = "app-dialog";
@@ -18,8 +27,10 @@ function open(body: string, okLabel: string, danger: boolean): Promise<string | 
       </div>
     </form>`;
     document.body.append(d);
+    // first, so that a list that closes on Esc has handled the key before the dialog sees it
+    setup?.(d);
     let done = false;
-    const finish = (value: string | null) => {
+    const finish = (value: Answer | null) => {
       if (done) return;
       done = true;
       if (d.open) d.close();
@@ -30,11 +41,15 @@ function open(body: string, okLabel: string, danger: boolean): Promise<string | 
     d.querySelector("form")!.addEventListener("submit", (e) => {
       e.preventDefault();
       if (input && !input.value.trim()) return;
-      finish(input?.value ?? "");
+      const fields: Record<string, string> = {};
+      for (const el of d.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[name]")) fields[el.name] = el.value;
+      finish({ text: input?.value ?? "", fields });
     });
     d.querySelector('[data-d="cancel"]')!.addEventListener("click", () => finish(null));
     d.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        // a list open under a field took the key: it closed, the dialog stays
+        if (e.defaultPrevented) return;
         e.preventDefault();
         finish(null);
       }
@@ -45,7 +60,10 @@ function open(body: string, okLabel: string, danger: boolean): Promise<string | 
     });
     d.showModal();
     // A destructive question starts on Cancel, so Enter never removes work by accident.
-    (input ?? d.querySelector<HTMLButtonElement>(danger ? '[data-d="cancel"]' : '[data-d="ok"]'))?.focus();
+    (
+      d.querySelector<HTMLElement>("form select, form input") ??
+      d.querySelector<HTMLButtonElement>(danger ? '[data-d="cancel"]' : '[data-d="ok"]')
+    )?.focus();
   });
 }
 
@@ -67,6 +85,14 @@ export async function askText(label: string, value = ""): Promise<string | null>
   const v =
     (
       await open(html`<label class="field">${label}<input name="v" value="${value}" autocomplete="off" /></label>`, t("ok"), false)
-    )?.trim() ?? "";
+    )?.text.trim() ?? "";
   return v || null;
+}
+
+/**
+ * Asks for several fields at once: `body` is their markup, each with a `name`. The first text input
+ * must have a value. Resolves the values by name (as typed), or null when cancelled.
+ */
+export async function askFields(body: string, setup?: (d: HTMLElement) => void): Promise<Record<string, string> | null> {
+  return (await open(body, t("ok"), false, setup))?.fields ?? null;
 }

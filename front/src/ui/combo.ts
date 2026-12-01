@@ -42,7 +42,47 @@ export interface ComboSource {
   picked?(name: string, el: HTMLElement, value: string): void;
 }
 
+/**
+ * A combo inside a scrolling box (a table that scrolls sideways) would have its list cut off by the
+ * box: there the list floats over the page, placed at the field, above it when there is no room below.
+ * Other combos keep the list in the flow (CSS), so nothing changes for them.
+ */
+function place(input: HTMLInputElement, list: HTMLElement): void {
+  const floating = input.closest(".table-wrap") !== null;
+  list.classList.toggle("floating", floating);
+  if (!floating) return;
+  const r = input.getBoundingClientRect();
+  const below = window.innerHeight - r.bottom - 12;
+  const above = r.top - 12;
+  const up = below < 160 && above > below;
+  const width = Math.max(r.width, 220);
+  list.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
+  list.style.width = `${width}px`;
+  list.style.top = up ? "auto" : `${r.bottom + 4}px`;
+  list.style.bottom = up ? `${window.innerHeight - r.top + 4}px` : "auto";
+  list.style.maxHeight = `${Math.max(120, Math.min(240, up ? above : below))}px`;
+}
+
+let following = false;
+/** Keeps open floating lists at their fields while the page or a box scrolls or the window changes size. */
+function followFields(): void {
+  // no window: a test that draws a screen without a browser
+  if (following || typeof window === "undefined") return;
+  following = true;
+  const again = (e: Event) => {
+    // scrolling inside the list itself moves nothing
+    if (e.target instanceof HTMLElement && e.target.classList.contains("combo-list")) return;
+    for (const list of document.querySelectorAll<HTMLElement>(".combo-list.floating:not([hidden])")) {
+      const input = list.closest(".combo")?.querySelector<HTMLInputElement>("input");
+      if (input) place(input, list);
+    }
+  };
+  window.addEventListener("scroll", again, true);
+  window.addEventListener("resize", again);
+}
+
 export function bindCombos(root: HTMLElement, source: ComboSource): void {
+  followFields();
   let active = -1;
   const parts = (input: HTMLInputElement) => {
     const box = input.closest<HTMLElement>(".combo")!;
@@ -71,6 +111,7 @@ export function bindCombos(root: HTMLElement, source: ComboSource): void {
     if (items.length === 0) items.push(html`<div class="empty">${t("comboEmpty")}</div>`);
     list.innerHTML = items.join("");
     list.hidden = false;
+    place(input, list);
     input.setAttribute("aria-expanded", "true");
     active = -1;
   };

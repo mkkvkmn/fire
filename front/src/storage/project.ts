@@ -36,6 +36,19 @@ export interface ProjectSettings {
    * what migration would save before it is stored (project/categories.ts).
    */
   categories: CategoryEntry[] | null;
+  /** What the reports last showed: the member, the period and the comparison. null = nothing chosen in this project yet. */
+  reportView: ReportView | null;
+}
+
+export interface ReportView {
+  /** "" = every member. */
+  owner: string;
+  /** "thisYear", "last12", "lastYear", "all" or "custom": a preset follows the newest data. */
+  preset: string;
+  /** The months of a custom period, `YYYY-MM`; empty with a preset. */
+  custom: { from: string; to: string };
+  /** What the figures are compared with: "prevYear", "target" or "none". Missing: the browser's choice stays. */
+  vs?: string;
 }
 
 export interface FireSettings {
@@ -46,6 +59,8 @@ export interface FireSettings {
   ret: number;
   /** Percent. */
   tax: number;
+  /** Withdrawal rate, percent of the investments in a year. Missing in a project from before it: 4. */
+  rate?: number;
 }
 
 const DEFAULT_SETTINGS: ProjectSettings = {
@@ -57,6 +72,7 @@ const DEFAULT_SETTINGS: ProjectSettings = {
   fire: null,
   accountOwners: {},
   categories: null,
+  reportView: null,
 };
 
 export interface SourceFileInfo {

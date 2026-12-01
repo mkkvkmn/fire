@@ -9,8 +9,6 @@ export interface Period {
 export type Preset = "thisYear" | "last12" | "lastYear" | "all" | "custom";
 export const PRESETS: Preset[] = ["thisYear", "last12", "lastYear", "all", "custom"];
 
-export type Comparison = "prevMonth" | "prevYear";
-
 export function addMonths(month: string, n: number): string {
   const y = Number(month.slice(0, 4));
   const m = Number(month.slice(5, 7)) - 1 + n;

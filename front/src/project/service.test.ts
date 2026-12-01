@@ -1,6 +1,7 @@
 // Tests for the review and profile operations on a project.
 import type { SqlJsStatic } from "sql.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import { decisionKey } from "../engine/duplicates";
 import { defaultProfile } from "../engine/profiles";
 import { Project } from "../storage/project";
 import { loadSqlJs } from "../storage/sqljs";
@@ -74,6 +75,19 @@ describe("review", () => {
     decideDuplicates(p, groups[0]!, new Set([newer.txId]));
     expect(reviewData(p).duplicateGroups).toEqual([]);
     expect(p.getLedger().filter((r) => r.description === "Prisma")).toHaveLength(1);
+  });
+
+  it("keeps a row that an old decision left out as a duplicate of a row in the same file", () => {
+    const p = setup();
+    // the same file with one more row; it looks like a stored row but differs in a column
+    const grown = enc([...new TextDecoder().decode(FILE).split("\n"), "1.2.2024;-5,00;Prisma;ruoka;A4"]);
+    importFile(p, "bank.csv", grown, bank);
+    const [first, second] = p.getSourceRows().filter((r) => r.fields.description === "Prisma");
+    // what Tuonti stored before rows of one file stopped counting as possible duplicates
+    p.setDuplicateDecision(decisionKey(first!.txId, second!.txId), `drop:${second!.txId}`);
+    rebuildLedger(p);
+    expect(p.getLedger().filter((r) => r.description === "Prisma")).toHaveLength(2);
+    expect(reviewData(p).duplicateGroups).toEqual([]);
   });
 
   it("lists and deletes fixes that match no row", () => {

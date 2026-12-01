@@ -13,13 +13,13 @@ function rule(r: Partial<Rule> & Pick<Rule, "id">): Rule {
   return { account: "", description: "", info: "", amount: "any", class: "", category: "", subCategory: "", ...r };
 }
 
-function source(over: Partial<SourceRow["fields"]> & { txId?: string; hash?: string } = {}): SourceRow {
-  const { txId = "h-1", hash = "h", ...fields } = over;
+function source(over: Partial<SourceRow["fields"]> & { txId?: string; hash?: string; file?: string } = {}): SourceRow {
+  const { txId = "h-1", hash = "h", file = "f.csv", ...fields } = over;
   return {
     txId,
     contentHash: hash,
     occurrence: 1,
-    sourceFile: "f.csv",
+    sourceFile: file,
     columns: {},
     fields: { date: "2023-05-31", account: "acc", description: "d", info: "", amount: 10, ...fields },
   };
@@ -304,13 +304,18 @@ describe("diff", () => {
 });
 
 describe("possible duplicates", () => {
-  it("finds rows with the same account, date, amount and description but a different hash", () => {
+  it("finds rows with the same account, date, amount and description but a different hash and file", () => {
     const old = source({ txId: "old-1", hash: "old", description: "Prisma" });
-    const fresh = source({ txId: "new-1", hash: "new", description: "PRISMA" });
-    const other = source({ txId: "x-1", hash: "x", description: "Lidl" });
+    const fresh = source({ txId: "new-1", hash: "new", description: "PRISMA", file: "g.csv" });
+    const other = source({ txId: "x-1", hash: "x", description: "Lidl", file: "g.csv" });
     const found = findPossibleDuplicates([fresh, other], [old]);
     expect(found.map((c) => [c.newRow.txId, c.existing.map((e) => e.txId)])).toEqual([["new-1", ["old-1"]]]);
     expect(findPossibleDuplicates([fresh], [old], new Set([decisionKey("new-1", "old-1")]))).toEqual([]);
+  });
+
+  it("ignores a row of the same file: two rows that differ in a file are two events", () => {
+    const old = source({ txId: "old-1", hash: "old" });
+    expect(findPossibleDuplicates([source({ txId: "new-1", hash: "new" })], [old])).toEqual([]);
   });
 
   it("ignores identical hashes and zero amounts", () => {

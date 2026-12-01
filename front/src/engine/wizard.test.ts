@@ -122,19 +122,27 @@ describe("rule drafts", () => {
 });
 
 describe("duplicate groups", () => {
-  const row = (txId: string, hash: string, description = "Prisma"): SourceRow => ({
+  const row = (txId: string, hash: string, description = "Prisma", sourceFile = "old.csv"): SourceRow => ({
     txId,
     contentHash: hash,
     occurrence: 1,
-    sourceFile: "f",
+    sourceFile,
     columns: {},
     fields: { date: "2024-01-01", account: "a", description, info: "", amount: -5 },
   });
 
-  it("groups rows with the same key but different hashes until decided", () => {
-    const rows = [row("a-1", "a"), row("b-1", "b"), row("a-2", "a"), row("c-1", "c", "Lidl")];
+  it("groups rows with the same key but different hashes and files until decided", () => {
+    const rows = [row("a-1", "a"), row("b-1", "b", "Prisma", "new.csv"), row("a-2", "a"), row("c-1", "c", "Lidl")];
     expect(findDuplicateGroups(rows).map((g) => g.map((r) => r.txId))).toEqual([["a-1", "b-1", "a-2"]]);
     const decided = new Set([decisionKey("a-1", "b-1"), decisionKey("a-2", "b-1")]);
     expect(findDuplicateGroups(rows, decided)).toEqual([]);
+  });
+
+  it("does not group rows of one file: two rows that differ in a file are two events", () => {
+    expect(findDuplicateGroups([row("a-1", "a"), row("b-1", "b")])).toEqual([]);
+    // a third row from another file opens the group; the pair inside the old file needs no decision
+    const rows = [row("a-1", "a"), row("b-1", "b"), row("e-1", "e", "Prisma", "new.csv")];
+    expect(findDuplicateGroups(rows)).toHaveLength(1);
+    expect(findDuplicateGroups(rows, new Set([decisionKey("a-1", "e-1"), decisionKey("b-1", "e-1")]))).toEqual([]);
   });
 });

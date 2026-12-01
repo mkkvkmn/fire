@@ -265,8 +265,15 @@ export function renderChart(spec: ChartSpec): string {
 
   if (spec.marker) {
     const mx = cx(spec.marker.index);
-    marks.push(html`<line class="marker" x1="${mx}" x2="${mx}" y1="${pad.t}" y2="${H - pad.b}"></line>`);
-    marks.push(html`<text class="lbl" x="${mx + 6}" y="${pad.t + 12}">${spec.marker.label}</text>`);
+    marks.push(html`<line class="marker" x1="${mx}" x2="${mx}" y1="${pad.t - 12}" y2="${H - pad.b}"></line>`);
+    // the label sits over the plot, clear of a line at the top; in the right half it goes left of the
+    // marker, so it stays inside the chart
+    const flip = spec.marker.index >= n / 2;
+    marks.push(
+      html`<text class="lbl marker-lbl" x="${flip ? mx - 6 : mx + 6}" y="${pad.t - 4}" text-anchor="${flip ? "end" : "start"}">
+        ${spec.marker.label}
+      </text>`,
+    );
   }
 
   for (const s of spec.series.filter((x) => x.kind === "line")) {

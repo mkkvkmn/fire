@@ -3,7 +3,7 @@
 import type { SqlJsStatic } from "sql.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { defaultProfile } from "../engine/profiles";
-import { addRule, importFile } from "../project/service";
+import { addRule, deleteTransaction, importFile } from "../project/service";
 import { Project } from "../storage/project";
 import { loadSqlJs } from "../storage/sqljs";
 import { classifiedLines, groupRows, ImportFlow, matchesSearch, type RowGroup, takenOffWaiting, visibleGroups } from "./importFlow";
@@ -151,6 +151,55 @@ describe("ImportFlow.restage", () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(flow.staging.stagedRows()).toEqual([]);
     expect(flow.staging.files[0]!.already).toBe(1);
+  });
+
+  it("lists the rows of a staged file that the project already has, apart from the new ones", () => {
+    const project = Project.create(SQL);
+    project.setSettings({ defaultOwner: "a" });
+    project.setProfiles([bank]);
+    importFile(project, "bank.csv", file, bank);
+    addRule(project, {
+      id: "1",
+      account: "",
+      description: "Corner",
+      info: "",
+      amount: "any",
+      class: "menot",
+      category: "Food",
+      subCategory: "",
+    });
+    const flow = new ImportFlow({ state: { project, revision: 0 } } as unknown as Session);
+    // the same file again with two rows added: one a rule decides, one whose date does not read
+    const grown = new TextEncoder().encode(
+      [new TextDecoder().decode(file), "2.2.2024;-7,00;Corner Shop;food", "31.20.2024;-1,00;Corner Shop;food"].join("\n"),
+    );
+    flow.staging.add(project, [{ name: "bank.csv", bytes: grown }]);
+    expect(flow.stagedCounts()).toEqual({ files: 1, fresh: 1, unreadable: 1, already: 1 });
+    const lines = flow.classifiedLines([]);
+    const dates = (ls: typeof lines) => ls.map((l) => [l.rule.id, l.group.rows.map((r) => r.fields.date)]);
+    expect(dates(lines)).toEqual([["1", ["2024-02-02"]]]);
+    expect(dates(flow.oldLines)).toEqual([["1", ["2024-02-01"]]]);
+    expect(flow.alreadyStats).toEqual({ total: 1, listed: 1, fixed: 0, out: 0, other: 0 });
+    // the old row is deleted from the reports: it leaves the list, and the count says where it went
+    deleteTransaction(project, project.getSourceRows()[0]!.txId);
+    flow.touch();
+    expect(flow.classifiedLines([]).map((l) => l.group.rows.length)).toEqual([1]);
+    expect(flow.oldLines).toEqual([]);
+    expect(flow.alreadyStats).toEqual({ total: 1, listed: 0, fixed: 0, out: 1, other: 0 });
+  });
+
+  it("counts a file whose only new row cannot be read as nothing new", () => {
+    const project = Project.create(SQL);
+    project.setSettings({ defaultOwner: "a" });
+    project.setProfiles([bank]);
+    const flow = new ImportFlow({ state: { project, revision: 0 } } as unknown as Session);
+    const bad = new TextEncoder().encode(["Date;Amount;Payee;Message", "31.20.2024;-1,00;Corner Shop;food"].join("\n"));
+    flow.staging.add(project, [{ name: "bank.csv", bytes: bad }]);
+    expect(flow.stagedCounts()).toEqual({ files: 1, fresh: 0, unreadable: 1, already: 0 });
+    expect(flow.data().groups).toEqual([]);
+    // Tarkistukset counts it before the import (with the new account), so it is seen while the file can still be corrected
+    expect(flow.staging.unreadableRows()).toHaveLength(1);
+    expect(flow.data().counts.fixes).toBe(2);
   });
 
   it("re-reads the staged files after a rolled-back transaction", () => {

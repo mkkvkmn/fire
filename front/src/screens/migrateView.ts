@@ -18,7 +18,7 @@ import type { Project } from "../storage/project";
 import { formatCount, formatMoney } from "../ui/format";
 import { html, raw } from "../ui/html";
 import { icon } from "../ui/icons";
-import { fmt, t, type TextKey } from "../ui/texts";
+import { fmt, plural, t, type TextKey } from "../ui/texts";
 
 interface Pending {
   project: Project;
@@ -277,7 +277,7 @@ export class MigrateView {
             <td class="num">${x.profile ? formatCount(x.rows) : ""}</td>
             ${raw(sums(x.name))}
             <td class="small ${x.problems ? "bad-text" : "muted"}">
-              ${x.problems === -1 ? t("migReadFailed") : x.problems ? fmt("problemRows", { n: x.problems }) : ""}
+              ${x.problems === -1 ? t("migReadFailed") : x.problems ? plural(x.problems, "problemRowsOne", "problemRows") : ""}
             </td>
           </tr>`,
       ),

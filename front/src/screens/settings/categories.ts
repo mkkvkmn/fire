@@ -80,13 +80,19 @@ function addButton(parent: CategoryPath, label: string): string {
 /**
  * The tree. `edit` adds the buttons (not in the migration preview). A class starts open and a
  * category closed; `toggled` holds the nodes (nodeKey) the user opened or closed since.
+ * `filter` keeps the categories and subcategories whose name has the text: a category that matches
+ * keeps all its subcategories, and one shown for a subcategory is drawn open (`data-auto`: opened by
+ * the filter, not by the user).
  */
 export function categoryTree(
   list: readonly CategoryEntry[],
   counts: Map<string, number>,
   toggled: ReadonlySet<string>,
   edit: boolean,
+  filter = "",
 ): string {
+  const q = filter.trim().toLowerCase();
+  const has = (name: string) => name.toLowerCase().includes(q);
   const classes = [...CLASSES, ...new Set(list.map((e) => e.class).filter((c) => !(CLASSES as readonly string[]).includes(c)))];
   return classes
     .map((cls) => {
@@ -96,17 +102,27 @@ export function categoryTree(
       const n = counts.get(key) ?? 0;
       // the class tag shows the name; its meaning only where the UI language words it differently ("spending")
       const label = r ? reservedLabel(r) : "";
-      const cats = list
+      const shown = list
         .filter((e) => e.class === cls)
-        .sort((a, b) => byName(a.category, b.category))
+        .filter((e) => !q || has(e.category) || e.subCategories.some(has))
+        .sort((a, b) => byName(a.category, b.category));
+      if (q && shown.length === 0) return "";
+      const cats = shown
         .map((e) => {
           const node = { class: cls, category: e.category, subCategory: "" };
+          const whole = !q || has(e.category);
           const subs = [...e.subCategories]
+            .filter((x) => whole || has(x))
             .sort(byName)
-            .map((s) => html`<li class="cat-line">${raw(line({ ...node, subCategory: s }, counts, edit))}</li>`)
+            .map((x) => html`<li class="cat-line">${raw(line({ ...node, subCategory: x }, counts, edit))}</li>`)
             .join("");
+          const auto = q !== "" && e.subCategories.some(has);
           return html`<li>
-            <details class="cat-node" data-cat-key="${nodeKey(node)}" ${raw(toggled.has(nodeKey(node)) ? "open" : "")}>
+            <details
+              class="cat-node"
+              data-cat-key="${nodeKey(node)}"
+              ${raw(auto ? "data-auto open" : toggled.has(nodeKey(node)) ? "open" : "")}
+            >
               <summary class="cat-line">${raw(line(node, counts, edit))}</summary>
               <ul class="cat-subs">
                 ${raw(subs)}
@@ -116,7 +132,7 @@ export function categoryTree(
           </li>`;
         })
         .join("");
-      return html`<details class="cat-class" data-cat-key="${key}" ${raw(toggled.has(key) ? "" : "open")}>
+      return html`<details class="cat-class" data-cat-key="${key}" ${raw(q ? "data-auto open" : toggled.has(key) ? "" : "open")}>
         <summary>
           <span class="cls cls-${cls}" title="${cls}">${classTagLabel(cls)}</span
           ><span class="cat-name">${label}${raw(r ? html`<small class="muted">${reservedWhat(r)}</small>` : "")}</span

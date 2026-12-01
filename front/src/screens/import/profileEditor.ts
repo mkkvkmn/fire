@@ -211,7 +211,7 @@ export class ProfileEditor {
         <section class="card flush" data-preview>${raw(this.previewCard(defaultOwner))}</section>
         ${raw(this.nameCard())}
       </div>
-      <div class="actions flow-next">
+      <div class="actions flow-next import-bar">
         <a class="btn" href="${back.href}">${t("cancel")}</a><span class="grow"></span>
         <span class="small bad-text" data-problem>${this.saveNote()}</span>
         <button type="button" class="primary" data-imp="saveProfile" ${raw(this.problem() ? "disabled" : "")}>${t("saveProfile")}</button>

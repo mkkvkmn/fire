@@ -767,6 +767,11 @@ td.num {
   text-align: right;
 }
 
+/* a date keeps its even digits but starts under its head, as text does */
+td.num.c-date {
+  text-align: left;
+}
+
 tbody tr:hover td {
   background: var(--surface-2);
 }
@@ -801,6 +806,15 @@ td select {
   border-radius: var(--r-sm);
   width: 100%;
   min-width: 90px;
+}
+
+/* a tick box in a table keeps its own size: stretched to the cell, it sat far from its text */
+td input[type="checkbox"],
+td input[type="radio"] {
+  width: auto;
+  min-width: 0;
+  padding: 0;
+  flex: none;
 }
 
 /* ---------- charts ---------- */
@@ -2222,6 +2236,13 @@ select:not(.invalid) + small.req {
   display: none;
 }
 
+/* in a scrolling box the list floats over the page, placed by ui/combo.ts, so the box does not cut it off */
+.combo-list.floating {
+  position: fixed;
+  right: auto;
+  z-index: 60;
+}
+
 /* info box: same look as the compact drop area, but a solid border (dashed means "drop here") */
 .infobox {
   display: flex;
@@ -2329,13 +2350,52 @@ select:not(.invalid) + small.req {
   padding: 16px !important;
 }
 
+/* the correction form is as wide as the part of the table in view, not as the whole table: its fields and
+   buttons stay on screen and keep a usable width when the table is wider than its box */
+.table-wrap:has(.exception-row, .split-part) {
+  container-type: inline-size;
+}
+
 .exception-row {
-  grid-template-columns: 1.4fr 0.8fr 1fr 1fr 1fr auto;
+  /* the three fields keep a width that shows their value; the spare room goes to the row text and the gap */
+  grid-template-columns: minmax(260px, 1fr) minmax(170px, 190px) minmax(190px, 220px) minmax(190px, 220px) auto;
+  position: sticky;
+  left: 16px;
+  width: min(100%, calc(100cqw - 32px));
+}
+
+/* the spacer of the wider rule form is not needed here */
+.exception-row > span:empty {
+  display: none;
+}
+
+/* a narrow box: the row on its own line, the three fields side by side, the buttons under them */
+@container (max-width: 1100px) {
+  .exception-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .exception-row > .field:first-child,
+  .exception-row > .rule-actions {
+    grid-column: 1 / -1;
+  }
+  .exception-row > .rule-actions {
+    justify-content: flex-end;
+  }
+}
+
+/* a phone: one field per line */
+@container (max-width: 520px) {
+  .exception-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ex-what {
   line-height: 1.5;
   padding-top: 2px;
+  /* a table cell around it does not wrap its text: here a long description must, or it runs under the fields */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .import-bar {
@@ -2521,16 +2581,44 @@ details.task.ok p {
 }
 
 /* Uudet tilit: the Omistaja head stands over the owner selects, which fill its column */
-.check-table thead th:last-child {
+.check-table.owner-table thead th:last-child {
   width: 240px;
 }
 .check-table select[data-owner-acc] {
   width: 100%;
 }
 @media (max-width: 600px) {
-  .check-table thead th:last-child {
+  .check-table.owner-table thead th:last-child {
     width: 45%;
   }
+  /* source rows on a phone: the details and the account give way to the date, description, amount and file */
+  .check-table.rows .c-info,
+  .check-table.rows .c-account {
+    display: none;
+  }
+}
+
+/* source rows in a check look as the rows of the preview table under the checks */
+.check-table.rows td {
+  vertical-align: middle;
+}
+.check-table.rows td.tick {
+  width: 28px;
+}
+/* two buttons beside a group go under each other rather than widen the table past its box */
+.check-table.rows .row-actions {
+  white-space: normal;
+}
+.check-table.rows .row-actions button {
+  margin: 2px 0 2px 6px;
+}
+/* the rows of one group of possible duplicates stay together: no line between them */
+.check-table.rows tr.group-open > td:not([rowspan]) {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+.check-table.rows tr.group-open + tr > td {
+  padding-top: 2px;
 }
 
 .check-table .row-actions {
@@ -2565,8 +2653,49 @@ details.task.ok p {
   margin-bottom: 8px;
 }
 
+/* as the correction form: the split form is as wide as the part of the table in view and stays there */
+.split-editor > td > * {
+  position: sticky;
+  left: 16px;
+  width: min(100%, calc(100cqw - 32px));
+}
+
+/* a narrow box: three fields per line, the remove button in the last place; a phone: two per line */
+@container (max-width: 1100px) {
+  .split-part {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .split-part > button {
+    justify-self: start;
+  }
+  /* each part is several lines here, so every part shows its field names */
+  .split-editor .split-part .part-label.repeat {
+    display: inline;
+  }
+  /* a part is several lines here: a line between the parts tells them apart */
+  .split-part + .split-part {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+  }
+  .split-head,
+  .split-foot {
+    flex-wrap: wrap;
+  }
+}
+
+@container (max-width: 520px) {
+  .split-part {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .split-part input.num {
   text-align: right;
+}
+
+/* on one line the field names stand over the first part only */
+.split-part .part-label.repeat {
+  display: none;
 }
 
 .split-part > button {
@@ -2639,54 +2768,129 @@ table.members input {
 }
 
 /* FiRe analysis: inputs, result, two charts */
-.fire-inputs {
+/* FiRe tab: the answer first, in one low row (the date, then how far the investments are) */
+.fire-answer {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  padding: 4px 0 16px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 48px;
+  align-items: end;
+  padding: 2px 0 14px;
   border-bottom: 1px solid var(--border);
 }
 
-.fire-result {
-  display: grid;
-  grid-template-columns: 1.4fr repeat(3, 1fr);
-  gap: 12px;
-  padding: 16px 0;
+.fire-date {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
 }
 
-.fire-date,
-.fire-kv {
-  display: grid;
-  gap: 2px;
-  align-content: start;
+.fire-date > span:first-child {
+  flex-basis: 100%;
 }
 
 .fire-date b {
   font-family: Archivo, sans-serif;
   font-stretch: 125%;
   font-weight: 800;
-  font-size: var(--fs-lg);
+  font-size: var(--fs-xl);
   color: var(--accent-strong);
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
-.fire-kv b {
-  font-size: var(--fs-lg);
+.fire-gap {
+  display: grid;
+  gap: 5px;
+}
+
+.fire-gap-ends {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
+
+.fire-gap-ends > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.fire-gap-ends .end {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.fire-gap-ends b {
   color: var(--fg-strong);
 }
 
-.fire-chart2 {
-  margin-top: 18px;
+.fire-meter {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+}
+
+.fire-meter rect {
+  fill: var(--raised);
+}
+
+.fire-meter rect.on {
+  fill: var(--accent);
+}
+
+h3.fire-h {
+  font-size: var(--fs-md);
+  margin: 22px 0 10px;
+}
+
+.fire-inputs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px 12px;
+  align-items: start;
+}
+
+/* the rate's list is as wide as it needs, and never runs out of the card on the right */
+.fire-inputs .combo-list {
+  left: auto;
+}
+
+.fire-sum {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.fire-sum + .note {
+  margin-top: 12px;
 }
 
 .fire-note {
-  margin: 12px 0 0;
+  margin: 10px 0 0;
+}
+
+.fire-years {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 8px;
 }
 
 @media (max-width: 1100px) {
-  .fire-inputs,
-  .fire-result {
+  .fire-inputs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .fire-answer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fire-inputs .combo-list {
+    left: 0;
   }
 }
 
@@ -3213,23 +3417,20 @@ td.num {
 table.groups tr.done > td {
   color: var(--muted);
 }
-table.groups .done-by {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--pos);
-  font-weight: 600;
-  white-space: nowrap;
-}
+/* a classified line is one row high: the rule and its buttons side by side, the class in its own column */
 table.groups .done-cell {
-  display: grid;
-  justify-items: end;
-  gap: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
 }
-table.groups .done-cell .small {
-  max-width: 220px;
-  white-space: normal;
-  text-align: right;
+table.groups .done-class {
+  min-width: 110px;
+}
+/* the classified lists fit their card: a long word in the text columns breaks rather than push the buttons out of view */
+table.groups .done-what {
+  overflow-wrap: anywhere;
+  min-width: 160px;
 }
 table.groups .done-acts {
   display: flex;
@@ -3351,7 +3552,7 @@ select.invalid {
   }
   .kv-card,
   figure.chart,
-  .fire-result,
+  .fire-answer,
   .note,
   tr {
     break-inside: avoid;
@@ -3471,6 +3672,11 @@ dialog.app-dialog {
   box-shadow: 0 24px 60px rgb(0 0 0 / 0.5);
 }
 
+/* the box itself can get the focus (a click on its empty part): no ring around the whole dialog */
+dialog.app-dialog:focus {
+  outline: none;
+}
+
 dialog.app-dialog::backdrop {
   background: rgb(5 6 10 / 0.6);
 }
@@ -3482,6 +3688,17 @@ dialog.app-dialog p {
 
 dialog.app-dialog .field {
   margin-bottom: 18px;
+}
+
+/* a field with a list: the list may reach out of the dialog, and the fields fill its width */
+dialog.app-dialog:has(.combo) {
+  overflow: visible;
+  width: min(380px, calc(100vw - 32px));
+}
+
+dialog.app-dialog .field select,
+dialog.app-dialog .field .combo {
+  width: 100%;
 }
 
 dialog.app-dialog .grow {
@@ -3908,51 +4125,18 @@ details.explain[open] summary {
   margin: 12px 0 18px;
 }
 
-/* Korjaukset: adding a fix is its own collapsed box, apart from the list of fixes */
-details.new-fix {
-  margin: 12px 0 20px;
+/* Tiedostoprofiilit: the filter row comes after a note, not after the lead text */
+.list-tools.profiles-tools {
+  margin-top: 14px;
+}
+
+/* Korjaukset: the search for the transaction to correct, a box that opens under the filter and the add button */
+.new-fix {
+  margin: 0 0 16px;
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface-2);
-}
-
-/* the summary looks like the other add buttons: purple with a plus */
-details.new-fix summary {
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  list-style: none;
-  padding: 8px 14px;
-  border-radius: var(--r-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-
-/* closed it is just the button, like on the other tabs */
-details.new-fix:not([open]) {
-  padding: 0;
-  border: 0;
-  background: none;
-}
-
-details.new-fix summary:hover {
-  background: var(--accent-strong);
-}
-
-details.new-fix summary::-webkit-details-marker {
-  display: none;
-}
-
-details.new-fix summary .ic {
-  width: 16px;
-  height: 16px;
-}
-
-details.new-fix[open] summary {
-  margin-bottom: 10px;
 }
 
 input.date-text {

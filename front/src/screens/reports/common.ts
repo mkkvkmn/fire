@@ -65,12 +65,6 @@ export function bindFilterBar(root: HTMLElement, state: ReportState): void {
       case "to":
         if (month.test(el.value)) state.set({ custom: { ...state.filters.custom, [key]: el.value } });
         break;
-      case "comparison":
-        state.set({ comparison: el.value === "prevYear" ? "prevYear" : "prevMonth" });
-        break;
-      case "thousands":
-        state.set({ thousands: el.value === "1" });
-        break;
     }
   });
 }

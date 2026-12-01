@@ -78,7 +78,7 @@ export interface ClassifiedLine {
 export interface ClassifiedInput {
   /** The groups waiting for a rule now: their rows are not classified (a rule changed or went). */
   waiting: RowGroup[];
-  /** Every staged row. */
+  /** Every row of the staged files: the new rows, and the rows the project already has. */
   staged: readonly SourceRow[];
   /** The rule of each staged transaction by id, from the preview ledger (a korjaus row names the korjaus). */
   ruleOfTx: ReadonlyMap<string, string>;
@@ -137,6 +137,10 @@ export function classifiedLines(i: ClassifiedInput): ClassifiedLine[] {
   );
 }
 
+function waitingIds(waiting: RowGroup[]): Set<string> {
+  return new Set(waiting.flatMap((g) => g.rows.map((r) => r.txId)));
+}
+
 /** The rows of the groups that were waiting before a rule was saved and are not waiting now, and how many groups they came from. */
 export function takenOffWaiting(before: RowGroup[], left: ReadonlySet<string>): { rows: SourceRow[]; groups: number } {
   const rows: SourceRow[] = [];
@@ -188,19 +192,81 @@ export class ImportFlow {
     const p = this.session.state.project;
     const ruleOfTx = new Map<string, string>();
     for (const r of data.preview.rows) if (r.txId && !ruleOfTx.has(r.txId)) ruleOfTx.set(r.txId, r.ruleId);
+    // rows of the staged files that the project already has: their rule is in the project's ledger
+    const already = this.staging.alreadyRows();
+    const alreadyIds = new Set(already.map((r) => r.txId));
+    const inLedger = new Set<string>();
+    if (p && already.length > 0) {
+      for (const r of p.getLedger()) {
+        if (!alreadyIds.has(r.txId)) continue;
+        inLedger.add(r.txId);
+        if (!ruleOfTx.has(r.txId)) ruleOfTx.set(r.txId, r.ruleId);
+      }
+    }
+    const fixed = new Set([...(p?.getFixes() ?? []), ...this.staging.fixes].map((f) => f.txId));
+    const rules = p?.getRules() ?? [];
     const lines = classifiedLines({
       waiting,
       staged: this.staging.stagedRows(),
       ruleOfTx,
-      fixed: new Set([...(p?.getFixes() ?? []), ...this.staging.fixes].map((f) => f.txId)),
-      rules: p?.getRules() ?? [],
+      fixed,
+      rules,
       stored: this.classified,
       orderOf: (key) => this.orderOf(key),
     });
+    // the rows the project already has are a list of their own, so the new rows are seen apart from them
+    // (a row a rule made here just classified is on the first list)
+    this.oldLines =
+      already.length > 0
+        ? classifiedLines({
+            waiting,
+            staged: already.filter((r) => !this.classified.has(r.txId)),
+            ruleOfTx,
+            fixed,
+            rules,
+            stored: new Map(),
+            orderOf: () => 0,
+          })
+        : [];
+    // where each row the project already has went, so the numbers on the page add up
+    const listed = new Set<string>();
+    for (const l of this.oldLines) for (const r of l.group.rows) listed.add(r.txId);
+    for (const id of alreadyIds) if (this.classified.has(id) && !waitingIds(waiting).has(id)) listed.add(id);
+    const stats = { total: alreadyIds.size, listed: listed.size, fixed: 0, out: 0, other: 0 };
+    for (const id of alreadyIds) {
+      if (listed.has(id)) continue;
+      if (fixed.has(id)) stats.fixed++;
+      else if (!inLedger.has(id)) stats.out++;
+      else stats.other++;
+    }
+    this.alreadyStats = stats;
     this.linesCache = { data, stored: this.classified.size, lines };
     return lines;
   }
+  /** The classified lines of the rows that the project already has from the staged files (set by classifiedLines). */
+  oldLines: ClassifiedLine[] = [];
+  /**
+   * The rows of the staged files that the project already has (set by classifiedLines): how many the
+   * two lists show, and of the rest how many a korjaus decides, how many are not in the ledger
+   * (left out, deleted or unreadable) and how many no current rule decides.
+   */
+  alreadyStats = { total: 0, listed: 0, fixed: 0, out: 0, other: 0 };
   private linesCache: { data: object; stored: number; lines: ClassifiedLine[] } | null = null;
+
+  /**
+   * The rows of the files that are read: new rows that can be imported, new rows whose date or amount
+   * does not read (they reach no report), and rows the project already has.
+   */
+  stagedCounts(): { files: number; fresh: number; unreadable: number; already: number } {
+    const files = this.staging.readyFiles();
+    const unreadable = files.reduce((n, f) => n + f.problems.length, 0);
+    return {
+      files: files.length,
+      fresh: files.reduce((n, f) => n + f.rows.length, 0) - unreadable,
+      unreadable,
+      already: files.reduce((n, f) => n + f.already, 0),
+    };
+  }
 
   /** A rule was saved in Luokittelu: the rows it took off the waiting list are classified from now on; returns how many, from how many groups. */
   markClassified(before: RowGroup[]): { rows: number; groups: number } {
@@ -248,7 +314,10 @@ export class ImportFlow {
     };
     if (!p) return empty;
     const preview = this.staging.preview(p);
-    const review = reviewData(p);
+    const all = reviewData(p);
+    // an unreadable row whose corrected file is about to be imported is decided by that import
+    const superseded = preview.rows.length > 0 ? new Set(this.staging.supersededInvalid(p)) : new Set<string>();
+    const review = superseded.size > 0 ? { ...all, invalid: all.invalid.filter((r) => !superseded.has(r.txId)) } : all;
     const stagedIds = new Set(this.staging.stagedRows().map((r) => r.txId));
     const groups = groupRows([...review.uncategorized, ...preview.uncategorized], stagedIds);
     const stagedLate = this.lateDecided ? 0 : preview.late.length;
@@ -265,6 +334,7 @@ export class ImportFlow {
           review.failedFixes.length +
           review.duplicateGroups.length +
           review.invalid.length +
+          this.staging.unreadableRows().length +
           accountsWithoutOwner(p, this.staging.stagedRows()).length,
       },
     };
