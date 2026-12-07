@@ -763,7 +763,7 @@ export class ProfileEditor {
     const owner = (account: string, date: string | null) =>
       date
         ? splitParts(account, date, splits, defaultOwner, owners)
-            .map((p) => (p.split && p.share < 1 ? `${p.owner} ${formatPercent(p.share)}` : p.owner))
+            .map((p) => (p.split && p.share < 1 ? `${p.owner} ${formatPercent(p.share, { digits: 1, trim: true })}` : p.owner))
             .join(" · ")
         : "";
     const body = rows

@@ -36,6 +36,8 @@ function format(v: number, style: Intl.NumberFormatOptions, digits: number, o: N
  * row (ledger, import, settings) shows cents, the default.
  */
 export function formatMoney(v: number, o: NumberOptions = {}): string {
+  // NaN (a failed sum) shows as zero, not as "€NaN"
+  if (!Number.isFinite(v)) v = 0;
   const digits = o.digits ?? 2;
   // whole euros round half up as the reports always did (Math.round); a change rounds its size, so
   // +2.5 and −2.5 both show 3

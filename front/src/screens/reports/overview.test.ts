@@ -4,7 +4,8 @@ import { flowTree, FLOWS } from "../../analytics/flows";
 import { avg12, Model } from "../../analytics/measures";
 import { monthsBetween } from "../../analytics/period";
 import { runSample } from "../../engine/testing/sampleData";
-import { debtChange, debtDelta, deltaHtml, flowValues, pctChange, SMALL_BASE } from "./overview";
+import type { FireSettings } from "../../storage/project";
+import { debtChange, debtDelta, deltaHtml, fireWithDefaults, flowValues, pctChange, SMALL_BASE } from "./overview";
 import { setLang } from "../../ui/texts";
 
 setLang("en");
@@ -117,9 +118,9 @@ describe("percentage of a change", () => {
   it("caps in Finnish too", () => {
     setLang("fi");
     try {
-      expect(pctChange(12_500, 5)).toContain("+999 %");
-      expect(pctChange(-1000, 100)).toContain("−999 %");
-      expect(pctChange(1099, 100)).toContain("+999,0");
+      expect(pctChange(12_500, 5)).toBe("+999 %");
+      expect(pctChange(-1000, 100)).toBe("−999 %");
+      expect(pctChange(1099, 100)).toBe("+999,0 %");
     } finally {
       setLang("en");
     }
@@ -151,5 +152,42 @@ describe("the flow chart narrowed to one line of the table", () => {
     const all = flowValues(m, months, spec.measure).now;
     const parts = lines.map((n) => flowValues(m, months, spec.measure, own(n.filter)).now);
     months.forEach((_, i) => expect(parts.reduce((a, p) => a + p[i]!, 0)).toBeCloseTo(all[i]!, 6));
+  });
+});
+
+describe("fireWithDefaults", () => {
+  it("reads a good settings object as it is", () => {
+    expect(fireWithDefaults({ spend: 3000, invest: 800, ret: 6, tax: 20, rate: 3.5 })).toEqual({
+      spend: 3000,
+      invest: 800,
+      ret: 6,
+      tax: 20,
+      rate: 3.5,
+    });
+  });
+
+  it("gives the default rate for null, text, 0 and out-of-range rates", () => {
+    for (const rate of [null, "4", 0, -2, 101, NaN]) {
+      expect(fireWithDefaults({ rate } as unknown as Partial<FireSettings>).rate).toBe(4);
+    }
+  });
+
+  it("gives the default tax for values the tax field would refuse", () => {
+    expect(fireWithDefaults({ tax: null } as unknown as Partial<FireSettings>).tax).toBe(25);
+    expect(fireWithDefaults({ tax: 96 }).tax).toBe(25);
+  });
+
+  it("keeps a negative investing value and gives the default return for a value that is not a number", () => {
+    expect(fireWithDefaults({ invest: -300 }).invest).toBe(-300);
+    expect(fireWithDefaults({ invest: null } as unknown as Partial<FireSettings>).invest).toBe(500);
+    expect(fireWithDefaults({ ret: null } as unknown as Partial<FireSettings>).ret).toBe(5);
+    expect(fireWithDefaults({ ret: "x" } as unknown as Partial<FireSettings>).ret).toBe(5);
+    expect(fireWithDefaults({ ret: 6 }).ret).toBe(6);
+  });
+
+  it("rounds spending to whole euros, as the field shows it, and keeps no spending as null", () => {
+    expect(fireWithDefaults({ spend: 4000.5 }).spend).toBe(4001);
+    expect(fireWithDefaults({ spend: null }).spend).toBeNull();
+    expect(fireWithDefaults({ spend: "x" } as unknown as Partial<FireSettings>).spend).toBeNull();
   });
 });

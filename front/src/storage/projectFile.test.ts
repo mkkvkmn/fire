@@ -4,8 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canSaveInPlace,
-  OpenAgainError,
   markWriteBlocked,
+  OpenAgainError,
   pickProjectFile,
   projectFileName,
   saveAs,
@@ -170,6 +170,15 @@ describe("opening a project file", () => {
     handle.getFile = async () => Promise.reject(new DOMException("not allowed here", "SecurityError"));
     vi.stubGlobal("navigator", { userActivation: { isActive: false } });
     const doc = browser({ open: async () => [handle], save: async () => null, inputFiles: [] });
+    await expect(pickProjectFile()).rejects.toBeInstanceOf(OpenAgainError);
+    expect(doc.inputs).toEqual([]);
+    expect(storage.map.get(BLOCKED_KEY)).toBe("1");
+  });
+
+  it("asks for another click when the picker was refused fast and the click is used up", async () => {
+    now = [0, 5];
+    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+    const doc = browser({ open: async () => Promise.reject(abort()), save: async () => null, inputFiles: [] });
     await expect(pickProjectFile()).rejects.toBeInstanceOf(OpenAgainError);
     expect(doc.inputs).toEqual([]);
     expect(storage.map.get(BLOCKED_KEY)).toBe("1");

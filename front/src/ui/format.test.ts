@@ -16,6 +16,7 @@ describe("formatMoney in English", () => {
     expect(formatMoney(1234.5)).toBe("€1,234.50");
     expect(formatMoney(-8117.26)).toBe("−€8,117.26");
     expect(formatMoney(0)).toBe("€0.00");
+    expect(formatMoney(NaN, { digits: 0 })).toBe("€0"); // a failed sum shows as zero, not "€NaN"
     expect(formatMoney(1234567, { digits: 0 })).toBe("€1,234,567");
   });
 

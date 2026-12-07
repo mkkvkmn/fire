@@ -245,7 +245,7 @@ export class RowsScreen {
         const fixed = fixOf(r, fixesByTx.get(r.txId) ?? []) !== undefined;
         const cls = classification(r.class, r.category, r.subCategory);
         const owner = r.split
-          ? html`${r.owner} ${formatPercent(r.share)} <span class="pill accent">${t("sharedPill")}</span>`
+          ? html`${r.owner} ${formatPercent(r.share, { digits: 1, trim: true })} <span class="pill accent">${t("sharedPill")}</span>`
           : html`${r.owner}`;
         const acts =
           r.rowType === "Actual"

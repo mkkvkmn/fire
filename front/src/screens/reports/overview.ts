@@ -90,6 +90,22 @@ type FireList = keyof typeof FIRE_LISTS;
 /** "4 %", "3,64 %": a whole rate without decimals. */
 const rateText = (x: number): string => pct(x / 100, Number.isInteger(x) ? 0 : Number.isInteger(Math.round(x * 100) / 10) ? 1 : 2);
 
+/**
+ * The FiRe assumptions with defaults for what is missing. A settings file can hold anything: a value that is
+ * not a number (in the range its field allows, if it has one) gives the default. Spending and investing are whole euros, as
+ * their fields show them, so the note under the fields computes with what the fields show.
+ */
+export function fireWithDefaults(own: Partial<FireSettings> | null): FireForm {
+  const f = { ...FIRE_DEFAULTS, ...(own ?? {}) };
+  const ok = (v: unknown, min: number, max: number): v is number => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
+  for (const { key, min, max } of Object.values(FIRE_LISTS)) if (!ok(f[key], min, max)) f[key] = FIRE_DEFAULTS[key];
+  f.spend = ok(f.spend, 0, Infinity) ? Math.round(f.spend) : null;
+  // investing may be negative (a monthly withdrawal); the return field has no range either
+  f.invest = ok(f.invest, -Infinity, Infinity) ? Math.round(f.invest) : FIRE_DEFAULTS.invest;
+  if (!ok(f.ret, -Infinity, Infinity)) f.ret = FIRE_DEFAULTS.ret;
+  return f;
+}
+
 function legacyFire(): Partial<FireForm> | null {
   try {
     return JSON.parse(localStorage.getItem(FIRE_KEY) ?? "null") as Partial<FireForm> | null;
@@ -134,7 +150,7 @@ export const SMALL_BASE = 1;
 
 /**
  * The largest change percentage shown. A rise from 5 € to 12 500 € would read +249 900 %, which is
- * noise: the euro change beside it carries the real size. Bigger changes show as +999 % (or -999 %).
+ * noise: the euro change beside it carries the real size. Bigger changes show as +999 % (or −999 %).
  */
 const PCT_CAP = 9.99;
 
@@ -1004,7 +1020,7 @@ export class OverviewScreen {
   /** The FiRe assumptions: the project's, else the ones this browser kept before, else defaults. */
   private get fire(): FireForm {
     const own = this.state.session.state.project?.getSettings().fire ?? legacyFire();
-    return { ...FIRE_DEFAULTS, ...(own ?? {}) };
+    return fireWithDefaults(own);
   }
 
   private firePanel(m: Model, p: Period): string {

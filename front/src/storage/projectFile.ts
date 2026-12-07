@@ -62,11 +62,11 @@ function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === "AbortError";
 }
 
-/** The browser blocked opening the file, and the click that asked is used up: the next click opens
+/** The browser refused the file picker or the read of the file, and the click that asked is used up: the next click opens
  * the plain file dialog (the blocked flag is set). */
 export class OpenAgainError extends Error {
   constructor() {
-    super("the browser blocked the file picker, the next open uses the plain file dialog");
+    super("the browser refused to open the file, the next open uses the plain file dialog");
   }
 }
 
