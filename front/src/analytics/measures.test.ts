@@ -22,7 +22,7 @@ import {
   balance,
   lastInvestmentMonth,
 } from "./measures";
-import { addMonths, latestMonth, monthsBetween, resolvePeriod, window12 } from "./period";
+import { addMonths, latestMonth, monthsBack, monthsBetween, resolvePeriod, window12 } from "./period";
 
 const m = new Model(runSample().ledger, "mkk");
 const Y23 = { from: "2023-01", to: "2023-12" };
@@ -89,6 +89,14 @@ describe("Tulot and Menot", () => {
       ["S-MARKET", 22, 2],
     ]);
     expect(tree.find((n) => n.label === "media")?.inactive).toBe(true);
+    // media has rows in 2023 only: nothing in 2024, but something to compare 2024 with
+    expect(tree.find((n) => n.label === "media")?.inactiveLastYear).toBe(false);
+    expect(flowTree(m, "menot", { from: "2026-01", to: "2026-12" }).find((n) => n.label === "media")?.inactiveLastYear).toBe(true);
+    // two years chosen: the comparison is the two years before, with no month in both
+    expect(monthsBack(Y24)).toBe(12);
+    expect(monthsBack({ from: "2024-01", to: "2024-10" })).toBe(12);
+    expect(monthsBack({ from: "2024-01", to: "2025-01" })).toBe(24);
+    expect(monthsBack({ from: "2023-01", to: "2024-12" })).toBe(24);
     expect(r0(flowTotals(m, "menot", Y24).change12)).toBe(-658);
   });
 

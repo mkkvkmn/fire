@@ -26,7 +26,7 @@ export function sampleProfiles(input: SampleInput): SourceProfile[] {
   const profiles = [...input.profileYmls].sort((a, b) => a.name.localeCompare(b.name)).map((y) => profileFromV2Yaml(y.text, y.name));
   return profiles.map((p) =>
     p.filePattern === NORDNET_PREPROCESSED
-      ? { ...p, name: "nordnet_salkkuraportti", filePattern: "nordnet_salkkuraportti\\.csv", preprocessor: "nordnet-portfolio" }
+      ? { ...p, name: "nordnet_salkkuraportti", filePattern: "nordnet_salkkuraportti", preprocessor: "nordnet-portfolio" }
       : p,
   );
 }

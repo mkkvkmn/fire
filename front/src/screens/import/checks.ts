@@ -1,9 +1,10 @@
 // Tuonti › Tarkistukset: the checks of an import (new accounts, duplicates, fixes without a row,
 // unreadable rows, rows in locked months), each a section that is green and closed when it is fine.
-import type { Fix, SourceRow } from "../../engine/types";
+import type { Fix, LedgerRow, SourceRow } from "../../engine/types";
 import type { Staging } from "../../project/staging";
 import { accountsWithoutOwner, members } from "../../project/service";
 import type { Project } from "../../storage/project";
+import { classification } from "../../ui/classification";
 import { formatMoney, formatDate } from "../../ui/format";
 import { html, raw } from "../../ui/html";
 import { icon } from "../../ui/icons";
@@ -38,7 +39,14 @@ export function task(
  * description, details, account, amount), then the file. A value that could not be read shows as the
  * file has it. `under` is put under the description (why a row cannot be read).
  */
-export function rowCells(project: Project, r: SourceRow, cols = profileFor(project, r.sourceFile)?.columns, under = ""): string {
+export function rowCells(
+  project: Project,
+  r: SourceRow,
+  cols = profileFor(project, r.sourceFile)?.columns,
+  under = "",
+  /** A cell of the table's own, between the amount and the file (the classification). */
+  extra = "",
+): string {
   const date = r.fields.date !== null ? formatDate(r.fields.date) : (cols ? r.columns[cols.date] : "") || "∅";
   const amount = r.fields.amount !== null ? formatMoney(r.fields.amount) : (cols ? r.columns[cols.amount] : "") || "∅";
   return html`<td class="num c-date ${r.fields.date === null ? "bad-text" : ""}">${date}</td>
@@ -46,11 +54,15 @@ export function rowCells(project: Project, r: SourceRow, cols = profileFor(proje
     <td class="muted c-info">${r.fields.info}</td>
     <td class="c-account">${r.fields.account}</td>
     <td class="num ${r.fields.amount === null ? "bad-text" : ""}">${amount}</td>
+    ${raw(extra)}
     <td class="small muted mono">${r.sourceFile}</td>`;
 }
 
-/** The head over rowCells; `first` is a column before them (a tick box), `last` one after them (the buttons). */
-function rowHead(first: boolean, last: boolean): string {
+/**
+ * The head over rowCells; `first` is a column before them (a tick box), `last` one after them (the
+ * buttons), `extra` the head of the table's own cell.
+ */
+function rowHead(first: boolean, last: boolean, extra = ""): string {
   return html`<tr>
     ${raw(first ? html`<th></th>` : "")}
     <th>${t("colDate")}</th>
@@ -58,6 +70,7 @@ function rowHead(first: boolean, last: boolean): string {
     <th class="c-info">${t("colInfo")}</th>
     <th class="c-account">${t("colAccount")}</th>
     <th class="num">${t("colAmount")}</th>
+    ${raw(extra)}
     <th>${t("colFile")}</th>
     ${raw(last ? html`<th></th>` : "")}
   </tr>`;
@@ -131,9 +144,22 @@ function stagedCols(project: Project, staging: Staging) {
   return new Map(staging.files.map((f) => [f.name, profiles.find((x) => x.id === f.profileId)?.columns]));
 }
 
-export function lateSection(project: Project, staging: Staging, staged: SourceRow[], stored: SourceRow[]): string {
+/**
+ * `ledger` holds the rows these source rows give in the ledger: the table shows what each one is
+ * categorised as, because that is what changes the locked month's figures.
+ */
+export function lateSection(project: Project, staging: Staging, staged: SourceRow[], stored: SourceRow[], ledger: LedgerRow[]): string {
   if (staged.length + stored.length === 0) return task("late", "lock", t("lateTitle"), 0, "", "lateOk");
   const skip = staging.skipLate;
+  const byTx = new Map<string, LedgerRow[]>();
+  for (const l of ledger) byTx.set(l.txId, [...(byTx.get(l.txId) ?? []), l]);
+  const cls = (r: SourceRow) => {
+    // one line per different classification: a split row can have several
+    const seen = new Map<string, string>();
+    for (const l of byTx.get(r.txId) ?? [])
+      seen.set(`${l.class}|${l.category}|${l.subCategory}`, classification(l.class, l.category, l.subCategory));
+    return html`<td>${raw(seen.size ? [...seen.values()].join("") : "-")}</td>`;
+  };
   const row = (r: SourceRow, kind: "s" | "p") =>
     html`<tr>
       <td class="tick">
@@ -144,13 +170,13 @@ export function lateSection(project: Project, staging: Staging, staged: SourceRo
           aria-label="${t("addThisRow")}"
         />
       </td>
-      ${raw(rowCells(project, r, kind === "s" ? stagedCols(project, staging).get(r.sourceFile) : undefined))}
+      ${raw(rowCells(project, r, kind === "s" ? stagedCols(project, staging).get(r.sourceFile) : undefined, "", cls(r)))}
     </tr>`;
   const body = html`<div class="note small">
       ${raw(icon("lock"))}
       <div>${t("lateBody")}</div>
     </div>
-    ${raw(checkTable([...staged.map((r) => row(r, "s")), ...stored.map((r) => row(r, "p"))], rowHead(true, false), "rows"))}
+    ${raw(checkTable([...staged.map((r) => row(r, "s")), ...stored.map((r) => row(r, "p"))], rowHead(true, false, html`<th>${t("colClassification")}</th>`), "rows"))}
     <div class="actions">
       <button type="button" class="primary" data-imp="lateAdd">${t("addSelected")}</button
       ><button type="button" class="ghost" data-imp="lateSkip">${t("leaveOut")}</button>

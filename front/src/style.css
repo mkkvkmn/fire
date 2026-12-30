@@ -1977,6 +1977,28 @@ label.field select {
   flex: 1;
 }
 
+/* file profile editor: which profile, and its name and pattern; the list is as wide as a field, and
+   the padding is the next card's (.map-top) so the titles line up */
+.identity {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px 18px;
+}
+
+.identity h3 {
+  margin: 0;
+}
+
+.identity .seg,
+.identity .field > button {
+  justify-self: start;
+}
+
+/* the line under the saved profile reads as the hint under a field of the new one */
+.identity div.field small {
+  font-size: var(--fs-sm);
+}
+
 /* the file's columns as a list: under "Tuotava tiedosto" the column and what is in it, then the
    FiRe field it goes to; a column not used is quiet */
 .col-head,
@@ -2094,7 +2116,8 @@ label.field select {
 
 .map-fields .field select,
 .map-fields .field input,
-.name-fields .field input {
+.name-fields .field input,
+.name-fields .field select {
   width: 100%;
   min-width: 0;
 }
@@ -2236,7 +2259,7 @@ select:not(.invalid) + small.req {
   display: none;
 }
 
-/* in a scrolling box the list floats over the page, placed by ui/combo.ts, so the box does not cut it off */
+/* in a box that cuts what goes over its edge the list floats over the page, placed by ui/combo.ts, so the box does not cut it off */
 .combo-list.floating {
   position: fixed;
   right: auto;
@@ -3122,10 +3145,297 @@ main.bare {
   margin-top: 0;
 }
 
-.diff-rows summary {
-  cursor: pointer;
+/* Lukitus card: two rows, the open months and the locked ones, each with its actions. A row's
+   choice or review opens under it. */
+.lock-state {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+.lock-state > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.lock-state > div:not(.actions) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lock-state .actions {
+  margin: 0;
+}
+
+.lock-open-label {
   color: var(--accent-strong);
-  margin: 8px 0;
+}
+
+.lock-card .confirm-box {
+  margin: 0 0 14px;
+}
+
+.lock-card button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.lock-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+@media (max-width: 600px) {
+  .lock-state {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+  .lock-state .actions {
+    grid-column: 2;
+  }
+}
+
+/* the review before rows change (ui/diffView.ts, renderReview): from, to, rows, amount */
+.review-head {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+/* widths in rem: the headings have smaller text than the rows, and their columns are the same */
+.review {
+  --review-sum: 8.5rem;
+  --review-indent: 24px;
+}
+
+.review-cols,
+.review-group > summary {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1fr) 3.5rem var(--review-sum);
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+}
+
+.review .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.review-cols {
+  margin-top: 10px;
+}
+
+.review-cols > :first-child {
+  grid-column: 2;
+}
+
+.review-group {
+  border-top: 1px solid var(--border);
+}
+
+.review-group > summary {
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+}
+
+.review-group > summary > :not(.num) {
+  overflow-wrap: anywhere;
+}
+
+.review-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.review-group > summary::before {
+  content: "\25b8";
+  color: var(--muted);
+}
+
+.review-group[open] > summary::before {
+  content: "\25be";
+}
+
+/* only the first column moves in: the others stay under their headings */
+.review-group.sub > summary {
+  font-weight: 400;
+}
+
+.review-group.sub > summary::before,
+.review-group.sub > summary > :first-child {
+  position: relative;
+  left: var(--review-indent);
+}
+
+.review-group.sub > summary > :first-child {
+  margin-right: var(--review-indent);
+}
+
+.review-rows {
+  padding: 2px 0 10px calc(2 * var(--review-indent));
+}
+
+.review-row {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr) var(--review-sum);
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 0.9rem;
+}
+
+.review-row > .c-date {
+  text-align: left;
+}
+
+.review-row > :nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .review {
+    --review-sum: 7.5rem;
+    --review-indent: 10px;
+  }
+  /* from, to, then the numbers: a long name does not break inside a word */
+  .review-cols,
+  .review-group > summary {
+    grid-template-columns: 14px minmax(0, 1fr) 3.5rem var(--review-sum);
+    gap: 0 6px;
+  }
+  .review-group > summary::before {
+    grid-row: 1;
+  }
+  .review-cols > :first-child,
+  .review-group > summary > :first-child {
+    grid-column: 2 / -1;
+    grid-row: 1;
+  }
+  .review-cols > :nth-child(2),
+  .review-group > summary > :nth-child(2) {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+  .review-cols > .num,
+  .review-group > summary > .num {
+    grid-row: 3;
+  }
+  .review-cols > :nth-child(3),
+  .review-group > summary > :nth-child(3) {
+    grid-column: 3;
+  }
+  .review-cols > :nth-child(4),
+  .review-group > summary > :nth-child(4) {
+    grid-column: 4;
+  }
+  .review-group > summary > :nth-child(2) {
+    color: var(--muted);
+  }
+  .review-group.sub > summary > :nth-child(2) {
+    position: relative;
+    left: var(--review-indent);
+    margin-right: var(--review-indent);
+  }
+  .review-row {
+    grid-template-columns: minmax(0, 1fr) var(--review-sum);
+    gap: 0 10px;
+  }
+  .review-row > :first-child {
+    grid-column: 1 / -1;
+    color: var(--muted);
+  }
+  /* the note has its own line, over the buttons */
+  .lock-card .confirm-box .actions > .grow {
+    flex: 1 0 100%;
+  }
+}
+
+/* changes month by month (ui/diffView.ts): a month is a line that opens */
+.diff-head,
+.diff-month > summary {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) 7em 8em;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 4px;
+}
+
+/* the opening mark, in the first column (the head leaves it empty) */
+.diff-head::before {
+  content: "";
+}
+
+.diff-month > summary {
+  list-style: none;
+}
+
+.diff-month > summary::-webkit-details-marker {
+  display: none;
+}
+
+.diff-month > summary::before {
+  content: "▸";
+  color: var(--muted);
+}
+
+.diff-month[open] > summary::before {
+  content: "▾";
+}
+
+.diff-head .num,
+.diff-month > summary .num {
+  text-align: right;
+}
+
+.diff-month {
+  border-top: 1px solid var(--border);
+}
+
+.diff-month > summary {
+  cursor: pointer;
+}
+
+.diff-month > summary:hover {
+  background: var(--surface-3, var(--surface));
+}
+
+.diff-month[open] > summary {
+  font-weight: 600;
+}
+
+.diff-month-body {
+  padding: 4px 4px 14px;
+}
+
+.diff-month-body h4 {
+  margin: 10px 0 4px;
+  font-weight: 500;
+}
+
+.diff-month > summary .mono {
+  white-space: nowrap;
+}
+
+/* the change text is long: keep its column wide, so a row stays one or two lines (the table scrolls) */
+.diff-month-body td:last-child {
+  min-width: 16em;
+}
+
+@media (max-width: 600px) {
+  .diff-head,
+  .diff-month > summary {
+    grid-template-columns: 14px minmax(0, 1fr) 4em 6.5em;
+  }
+}
+
+.diff-months:has(.diff-only-amounts:checked) .diff-month.quiet {
+  display: none;
 }
 
 .note.err {
@@ -3653,8 +3963,9 @@ select.invalid {
   border-top: 1px solid var(--border);
 }
 
+/* Tapahtumat: the search has the first line below the divider, the lists the second */
 .report-bar .filters.second .search {
-  flex: 2 1 260px;
+  flex: 1 1 100%;
 }
 
 .report-bar .filters.second select {
@@ -3740,13 +4051,15 @@ body > .tip {
 }
 
 /* the table's top-left cell: the focus chip, or the hint how to focus */
-table.flow tr.grp th.lead {
+table.flow tr.grp th.lead,
+table.picks tr.grp th.lead {
   text-align: left;
   font-weight: 400;
 }
 
 /* a line's name narrows the chart to that line: it reads as text, and says it can be clicked on hover */
-table.flow button.row-pick {
+table.flow button.row-pick,
+table.picks button.row-pick {
   padding: 2px 0;
   min-height: 24px;
   border: 0;
@@ -3758,21 +4071,25 @@ table.flow button.row-pick {
   cursor: pointer;
 }
 
-table.flow button.row-pick:hover {
+table.flow button.row-pick:hover,
+table.picks button.row-pick:hover {
   text-decoration: underline dashed var(--accent);
   text-underline-offset: 4px;
 }
 
-table.flow tr.picked button.row-pick {
+table.flow tr.picked button.row-pick,
+table.picks tr.picked button.row-pick {
   color: var(--accent-strong);
   font-weight: 600;
 }
 
-table.flow tr.picked > td:first-child {
+table.flow tr.picked > td:first-child,
+table.picks tr.picked > td:first-child {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-table.flow .focus-hint {
+table.flow .focus-hint,
+table.picks .focus-hint {
   white-space: normal;
 }
 
@@ -3977,6 +4294,120 @@ details.mig-files summary {
 .mig-totals {
   margin: 16px 0;
   align-items: start;
+}
+
+/* Tapahtumat: a heading sorts its column; the arrow shows the column and the direction in use */
+.th-sort {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.th-sort:hover,
+.th-sort.on {
+  color: var(--fg-strong);
+}
+
+.th-sort:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Tapahtumat: ticked rows and the edit for all of them, over the table */
+.rows-table .r-pick {
+  width: 36px;
+  padding-right: 0;
+}
+
+.rows-table .r-pick input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  vertical-align: middle;
+}
+
+/* a phone's stand-in for the table heading: select all, and the order */
+.rows-tools {
+  display: none;
+}
+
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.bulk-form {
+  padding: 14px 16px 16px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.bulk-left {
+  margin-bottom: 12px;
+  align-items: center;
+}
+
+.bulk-left > div {
+  flex: 1;
+}
+
+/* the new selite is the usual change, and a name needs room */
+.bulk-form .fix-fields .field:first-child {
+  grid-column: span 2;
+}
+
+.bulk-form .fix-fields input:not([type="checkbox"]) {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+@media (max-width: 600px) {
+  .rows-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .rows-tools label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    white-space: nowrap;
+  }
+  .rows-tools input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+  }
+  .rows-tools select {
+    min-width: 0;
+  }
+  /* the heading is off the screen here (below), so its controls must not take the focus */
+  .rows-table thead button,
+  .rows-table thead input {
+    visibility: hidden;
+  }
+  /* the tick sits at the end of the description line, under the edit button */
+  .rows-table tbody tr[data-open] > td.r-pick {
+    grid-row: 2;
+    grid-column: 3;
+    width: auto;
+    text-align: right;
+  }
+  .rows-table tbody tr[data-open] > td.r-desc {
+    grid-column: 1 / 3;
+  }
 }
 
 /* the fix editor under a Tapahtumat row */
@@ -4580,29 +5011,11 @@ input.date-text {
   flex: 1;
 }
 
-/* the source: the file profile and the reading settings, a label and its value per row, the
-   labels in one column */
+/* the reading settings above the columns */
 .map-source {
   display: grid;
   gap: 6px;
   padding: 10px 18px 12px;
-}
-
-.src-row {
-  display: grid;
-  grid-template-columns: 230px minmax(0, 1fr);
-  gap: 4px 12px;
-  align-items: center;
-}
-
-.src-label {
-  font-weight: 500;
-}
-
-.src-value select {
-  width: 100%;
-  max-width: 340px;
-  height: 36px;
 }
 
 /* the reading settings as a panel: whether the file reads (check or alert), the title with the
@@ -4660,16 +5073,6 @@ input.date-text {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-/* phone: the label above its value */
-@media (max-width: 600px) {
-  .src-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .src-value select {
-    max-width: none;
-  }
 }
 
 .map-error {

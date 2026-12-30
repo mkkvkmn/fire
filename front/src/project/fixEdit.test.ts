@@ -6,16 +6,21 @@ import { defaultProfile } from "../engine/profiles";
 import { Project } from "../storage/project";
 import { loadSqlJs } from "../storage/sqljs";
 import {
+  bulkFix,
   compiledRules,
   deleteTransaction,
   deletedTransactions,
   restoreTransaction,
   dropInvalid,
   fixFromValues,
+  fixOnWaiting,
   importFile,
+  isWaiting,
   originalValues,
   rebuildLedger,
+  recalcOpen,
   reviewData,
+  saveDraft,
   setLock,
   setTransactionFix,
 } from "./service";
@@ -146,5 +151,171 @@ describe("deleting a transaction", () => {
     setLock(p, "2024-02");
     expect(deleteTransaction(p, jan!.txId)).toBe(false);
     expect(p.getLedger()).toHaveLength(2);
+  });
+});
+
+describe("bulk fix", () => {
+  it("sets one description on many transactions, and keeps what an old fix set", () => {
+    const p = setup();
+    const [a, b] = p.getSourceRows();
+    p.setFixes([{ id: "1", txId: a!.txId, category: "lahjat" }]);
+    expect(bulkFix(p, [a!.txId, b!.txId], { description: "Kauppa Malli" })).toEqual({
+      changed: 2,
+      locked: 0,
+      other: 0,
+      keptSubCategories: [],
+    });
+    expect(p.getFixes()).toEqual([
+      { id: "1", txId: a!.txId, description: "Kauppa Malli", category: "lahjat" },
+      { id: "2", txId: b!.txId, description: "Kauppa Malli" },
+    ]);
+    expect(p.getLedger().map((r) => r.description)).toEqual(["Kauppa Malli", "Kauppa Malli"]);
+    // the same edit again changes nothing
+    expect(bulkFix(p, [a!.txId, b!.txId], { description: "Kauppa Malli" })).toEqual({
+      changed: 0,
+      locked: 0,
+      other: 0,
+      keptSubCategories: [],
+    });
+  });
+
+  it("sets the classification, and skips a transaction in a locked month", () => {
+    const p = setup();
+    const [a, b] = p.getSourceRows();
+    setLock(p, "2024-02");
+    expect(bulkFix(p, [a!.txId, b!.txId], { class: "menot", category: "herkut" })).toEqual({
+      changed: 1,
+      locked: 1,
+      other: 0,
+      keptSubCategories: [],
+    });
+    expect(p.getFixes()).toEqual([{ id: "1", txId: b!.txId, category: "herkut" }]);
+    const byDate = [...p.getLedger()].sort((x, y) => x.date.localeCompare(y.date));
+    expect(byDate.map((r) => r.category)).toEqual(["ruoka", "herkut"]);
+  });
+
+  it("leaves a transaction with a split fix or with no source row as it is, and counts them", () => {
+    const p = setup();
+    const [a, b] = p.getSourceRows();
+    const parts = [
+      { amount: -2, class: "menot", category: "ruoka", subCategory: "" },
+      { amount: -3, class: "menot", category: "koti", subCategory: "" },
+    ];
+    saveDraft(p, { fixes: [{ id: "1", txId: a!.txId, parts }] });
+    const out = bulkFix(p, [a!.txId, b!.txId, "gone-1"], { description: "Kauppa Malli" });
+    expect(out).toEqual({ changed: 1, locked: 0, other: 2, keptSubCategories: [] });
+    expect(p.getFixes()[0]).toEqual({ id: "1", txId: a!.txId, parts });
+    expect(
+      p
+        .getLedger()
+        .filter((r) => r.txId === a!.txId)
+        .map((r) => r.description),
+    ).toEqual(["Prisma", "Prisma"]);
+  });
+
+  it("gives the rows their own values back when the corrections are removed", () => {
+    const p = setup();
+    const before = p.getLedger();
+    const ids = p.getSourceRows().map((r) => r.txId);
+    bulkFix(p, ids, { description: "Kauppa Malli", class: "menot", category: "herkut", subCategory: "karkki" });
+    expect(p.getLedger().map((r) => [r.description, r.category, r.subCategory])).toEqual([
+      ["Kauppa Malli", "herkut", "karkki"],
+      ["Kauppa Malli", "herkut", "karkki"],
+    ]);
+    for (const id of ids) setTransactionFix(p, id, null);
+    expect(p.getLedger()).toEqual(before);
+  });
+
+  it("names the subcategory that stays when the new class and category come without one, as in the editor of one row", () => {
+    const p = setup();
+    saveDraft(p, { rules: [{ ...p.getRules()[0]!, subCategory: "kauppa" }] });
+    const [a, b] = p.getSourceRows();
+    expect(bulkFix(p, [a!.txId], { class: "menot", category: "herkut" }).keptSubCategories).toEqual(["kauppa"]);
+    // the editor of one row, with the subcategory emptied
+    const orig = originalValues(b!, compiledRules(p));
+    setTransactionFix(p, b!.txId, fixFromValues("2", b!.txId, orig, { ...orig, category: "herkut", subCategory: "" }));
+    expect(p.getLedger().map((r) => [r.category, r.subCategory])).toEqual([
+      ["herkut", "kauppa"],
+      ["herkut", "kauppa"],
+    ]);
+    // a subcategory that is given replaces it: nothing to name
+    expect(bulkFix(p, [a!.txId], { class: "menot", category: "herkut", subCategory: "karkki" }).keptSubCategories).toEqual([]);
+  });
+});
+
+describe("a correction on a row that waits after the lock opened", () => {
+  /** January is stored as ruoka/kauppa; the rule gives it koti/sis since, and that change waits. */
+  function waiting(): { p: Project; id: string } {
+    const p = setup();
+    saveDraft(p, { rules: [{ ...p.getRules()[0]!, subCategory: "kauppa" }] });
+    setLock(p, "2024-01");
+    saveDraft(p, { rules: [{ ...p.getRules()[0]!, category: "koti", subCategory: "sis" }] });
+    setLock(p, "");
+    return { p, id: p.getSourceRows().find((r) => r.fields.date === "2024-01-10")!.txId };
+  }
+  const values = (p: Project, id: string) => {
+    const r = p.getLedger().find((x) => x.txId === id)!;
+    return [r.description, r.category, r.subCategory];
+  };
+
+  it("a bulk edit of the description keeps its class waiting, and so does removing the correction", () => {
+    const { p, id } = waiting();
+    expect(bulkFix(p, [id], { description: "Kauppa Malli" }).changed).toBe(1);
+    expect(p.getFixes()).toEqual([{ id: "1", txId: id, description: "Kauppa Malli" }]);
+    expect(values(p, id)).toEqual(["Kauppa Malli", "ruoka", "kauppa"]);
+    expect(isWaiting(p, id)).toBe(true);
+    setTransactionFix(p, id, null);
+    expect(values(p, id)).toEqual(["Prisma", "ruoka", "kauppa"]);
+    recalcOpen(p);
+    expect(values(p, id)).toEqual(["Prisma", "koti", "sis"]);
+  });
+
+  it("a bulk edit to the class that the rules give now is saved, and nothing waits any more", () => {
+    const { p, id } = waiting();
+    expect(bulkFix(p, [id], { class: "menot", category: "koti", subCategory: "sis" }).changed).toBe(1);
+    expect(values(p, id)).toEqual(["Prisma", "koti", "sis"]);
+    expect(p.getSettings().held).toEqual({});
+  });
+
+  it("a new category keeps the class it was given with, also when the rules give another class since", () => {
+    for (const bulk of [true, false]) {
+      const { p, id } = waiting();
+      saveDraft(p, { rules: [{ ...p.getRules()[0]!, class: "menot", category: "ruoka", subCategory: "kauppa" }] });
+      setLock(p, "2024-01");
+      saveDraft(p, { rules: [{ ...p.getRules()[0]!, class: "pois", category: "koti", subCategory: "" }] });
+      setLock(p, "");
+      const row = p.getLedger().find((r) => r.txId === id)!;
+      if (bulk) bulkFix(p, [id], { class: "menot", category: "herkut" });
+      else setTransactionFix(p, id, fixOnWaiting("1", row, undefined, { ...row, category: "herkut" }));
+      recalcOpen(p);
+      const after = p.getLedger().find((r) => r.txId === id)!;
+      expect([after.class, after.category]).toEqual(["menot", "herkut"]);
+    }
+  });
+
+  it("a bulk edit to the class the row has already keeps it through the review", () => {
+    const { p, id } = waiting();
+    expect(bulkFix(p, [id], { class: "menot", category: "ruoka", subCategory: "kauppa" }).changed).toBe(1);
+    recalcOpen(p);
+    expect(values(p, id)).toEqual(["Prisma", "ruoka", "kauppa"]);
+  });
+
+  it("a bulk edit of the class names the subcategory the row keeps", () => {
+    const { p, id } = waiting();
+    expect(bulkFix(p, [id], { class: "menot", category: "herkut" }).keptSubCategories).toEqual(["kauppa"]);
+    expect(values(p, id)).toEqual(["Prisma", "herkut", "kauppa"]);
+  });
+
+  it("the editor of one row saves only what the user changed on the stored row", () => {
+    const { p, id } = waiting();
+    const row = p.getLedger().find((r) => r.txId === id)!;
+    const fix = fixOnWaiting("1", row, undefined, { ...row, description: "Kauppa Malli" });
+    expect(fix).toEqual({ id: "1", txId: id, description: "Kauppa Malli" });
+    setTransactionFix(p, id, fix);
+    expect(values(p, id)).toEqual(["Kauppa Malli", "ruoka", "kauppa"]);
+    // an emptied field takes that value out of the correction
+    const again = p.getLedger().find((r) => r.txId === id)!;
+    expect(fixOnWaiting("1", again, fix!, { ...again, description: "" })).toBeNull();
+    expect(fixOnWaiting("1", again, fix!, { ...again })).toEqual(fix);
   });
 });

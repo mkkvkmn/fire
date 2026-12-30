@@ -1,8 +1,9 @@
-// Ledger diff (successor of s_09_log_changes.py): rows added, removed, or changed in class,
-// category, sub-category or amount, keyed by rowId and summed per month.
+// Ledger diff (successor of s_09_log_changes.py): rows added, removed, or changed, keyed by rowId
+// and summed per month. A row has changed when any field a report shows differs: also its texts
+// (description, info, account), which change when a file profile maps other columns to them.
 import type { LedgerRow } from "./types";
 
-export type ChangedField = "class" | "category" | "subCategory" | "amount" | "date" | "owner";
+export type ChangedField = "class" | "category" | "subCategory" | "amount" | "date" | "owner" | "description" | "info" | "account";
 
 export interface RowChange {
   rowId: string;
@@ -27,7 +28,7 @@ export interface LedgerDiff {
   months: MonthSummary[];
 }
 
-const FIELDS: ChangedField[] = ["class", "category", "subCategory", "amount", "date", "owner"];
+const FIELDS: ChangedField[] = ["class", "category", "subCategory", "amount", "date", "owner", "description", "info", "account"];
 
 function changedFields(a: LedgerRow, b: LedgerRow): ChangedField[] {
   return FIELDS.filter((f) => (f === "amount" ? Math.abs(a.amount - b.amount) > 1e-9 : a[f] !== b[f]));

@@ -31,9 +31,11 @@ import { isEmptyDiff, type LedgerDiff } from "../engine/diff";
 import { PREPROCESSORS } from "../engine/preprocessors";
 import type { AmountMatch, Rule, SourceRow } from "../engine/types";
 import {
+  checkProfileMove,
   compiledRules,
   deletedTransactions,
   members,
+  moveProfileFiles,
   originalValues,
   previewDraft,
   restoreTransaction,
@@ -219,6 +221,17 @@ export class SettingsScreen {
     const a = withRenames(this.draft);
     const b = withRenames(stored);
     return JSON.stringify(a) !== JSON.stringify(b);
+  }
+
+  /**
+   * What the page's own bar shows. While the editor is open its fields are not page edits yet (the
+   * editor has its own Tallenna and Peruuta), so the bar tells only of the edits made before it opened.
+   */
+  private pageDirty(): boolean {
+    const p = this.project;
+    if (!p || !this.editSnap) return this.dirty();
+    const before = withRenames(JSON.parse(this.editSnap.restore) as Draft);
+    return JSON.stringify(before) !== JSON.stringify(withRenames(this.load(p)));
   }
 
   /**
@@ -424,7 +437,7 @@ export class SettingsScreen {
   }
 
   private footer(): string {
-    const dirty = this.dirty();
+    const dirty = this.pageDirty();
     const locked = this.project!.getSettings().lockedThrough;
     return html`
       <div class="settings-footer ${dirty ? "dirty" : ""}" data-footer>
@@ -608,6 +621,7 @@ export class SettingsScreen {
       queueMicrotask(() => this.onOverlayClose());
     }
     this.openEdit = {};
+    this.frozen = null;
     this.openAcct = null;
     this.editSnap = null;
     this.drawerError = "";
@@ -680,23 +694,50 @@ export class SettingsScreen {
     this.commitEditor(draft);
   }
 
+  /** A save is running: a second press on Tallenna does nothing. */
+  private saving = false;
+
+  /**
+   * Saves the draft and closes the editor. The save categorises every row again and blocks the page
+   * for a moment in a large project, so Tallenna shows the spinner first (as the v2 move's button does).
+   */
   private commitEditor(draft: ReturnType<typeof withRenames>): void {
-    const at = this.openEdit.rules;
-    const rule = at === undefined ? undefined : this.draft?.rules[at];
-    const onSaved = this.origin.onSaved;
-    const back = this.closeEditor();
-    this.draft = null;
-    this.preview = null;
-    this.session.change((proj) => saveDraft(proj, draft));
-    if (rule && onSaved) onSaved(rule);
-    this.goBack(back);
+    if (this.saving) return;
+    this.saving = true;
+    const save = this.root.querySelector<HTMLButtonElement>(".drawer-foot button.primary");
+    if (save) {
+      save.disabled = true;
+      save.setAttribute("aria-busy", "true");
+      save.insertAdjacentHTML("afterbegin", '<span class="spinner" aria-hidden="true"></span>');
+    }
+    const run = () => {
+      this.saving = false;
+      const at = this.openEdit.rules;
+      const rule = at === undefined ? undefined : this.draft?.rules[at];
+      const onSaved = this.origin.onSaved;
+      const back = this.closeEditor();
+      this.draft = null;
+      this.preview = null;
+      this.session.change((proj) => saveDraft(proj, draft));
+      if (rule && onSaved) onSaved(rule);
+      this.goBack(back);
+    };
+    // let the spinner paint before the save blocks the page
+    setTimeout(run, 30);
   }
 
   /** The line cells of the list shown now, by item: to redraw a line while its item is edited. */
   private lineHtml: ((i: number) => string) | null = null;
 
-  /** Redraws one line of the list after an edit in the editor, so the line always shows the item. */
+  /**
+   * The list's lines as they were when the editor opened. The page under the open editor stays as it
+   * was: the editor's fields are not in the list before Tallenna.
+   */
+  private frozen: { tab: ListTab; rows: string[] } | null = null;
+
+  /** Redraws one line of the list after an edit on the page, so the line always shows the item. */
   private refreshLine(i: number): void {
+    if (this.editSnap) return;
     const tr = this.root.querySelector<HTMLElement>(`tr[data-line="${i}"]`);
     if (tr && this.lineHtml) {
       tr.innerHTML = this.lineHtml(i);
@@ -771,19 +812,23 @@ export class SettingsScreen {
         </button>
       </td>`;
     this.lineHtml = (i) => o.cells(i) + acts(i);
-    const rows = items.map((_, i) => {
-      const find = o.find?.(i);
-      // a line the filter leaves out stays in the table, hidden, so the filter can bring it back
-      const hide = (o.filter && !o.filter(i)) || (find !== undefined && this.hiddenUnless(find) !== "");
-      return html`<tr
-        class="line ${at === i ? "open" : ""}"
-        data-line="${i}"
-        ${raw(find === undefined ? "" : html`data-find="${find}"`)}
-        ${raw(hide ? "hidden" : "")}
-      >
-        ${raw(this.lineHtml!(i))}
-      </tr>`;
-    });
+    const kept = at !== undefined && this.frozen?.tab === tab && this.frozen.rows.length === items.length ? this.frozen.rows : null;
+    const rows =
+      kept ??
+      items.map((_, i) => {
+        const find = o.find?.(i);
+        // a line the filter leaves out stays in the table, hidden, so the filter can bring it back
+        const hide = (o.filter && !o.filter(i)) || (find !== undefined && this.hiddenUnless(find) !== "");
+        return html`<tr
+          class="line ${at === i ? "open" : ""}"
+          data-line="${i}"
+          ${raw(find === undefined ? "" : html`data-find="${find}"`)}
+          ${raw(hide ? "hidden" : "")}
+        >
+          ${raw(this.lineHtml!(i))}
+        </tr>`;
+      });
+    this.frozen = at === undefined ? null : { tab, rows };
     // a display order; each row keeps its place in the list (data-i), so edits land on the right item
     const order = items.map((_, i) => i);
     if (o.sort) order.sort(o.sort);
@@ -1796,7 +1841,6 @@ export class SettingsScreen {
               href="#/import/files/profile/${encodeURIComponent(x.id)}/settings"
               title="${t("edit")}"
               aria-label="${t("edit")}"
-              ${raw(n === 0 ? 'aria-disabled="true" tabindex="-1"' : "")}
               >${raw(icon("pencil"))}</a
             >
             <button
@@ -1805,7 +1849,7 @@ export class SettingsScreen {
               data-act="delProfile"
               data-id="${x.id}"
               aria-label="${t("remove")}"
-              ${raw(n > 0 ? html`disabled title="${t("profileInUse")}"` : html`title="${t("remove")}"`)}
+              ${raw(n > 0 && list.length === 1 ? html`disabled title="${t("profileInUse")}"` : html`title="${t("remove")}"`)}
             >
               ${raw(icon("trash"))}
             </button>
@@ -1834,6 +1878,69 @@ export class SettingsScreen {
         </table>
       </div>
     `;
+  }
+
+  /**
+   * Deleting a profile that has imported files: asks which profile takes the files. The move is
+   * offered only when no row changes; else the question says what the two profiles read differently.
+   */
+  private async moveProfile(id: string): Promise<void> {
+    const p = this.project;
+    if (!p) return;
+    const from = p.getProfiles().find((x) => x.id === id);
+    const others = p.getProfiles().filter((x) => x.id !== id);
+    if (!from || others.length === 0) return;
+    const checks = new Map(others.map((x) => [x.id, checkProfileMove(p, id, x.id)]));
+    const labels: Record<string, string> = {
+      date: t("fieldDate"),
+      account: t("colAccount"),
+      description: t("fieldDescription"),
+      info: t("fieldInfo"),
+      amount: t("fieldAmount"),
+    };
+    const result = (toId: string) => {
+      const c = checks.get(toId)!;
+      const to = others.find((x) => x.id === toId)!.name;
+      if (!c.differs) return fmt("profileMoveSame", { rows: formatCount(c.rows) });
+      if (c.differs.field === "read") return fmt("profileMoveUnread", { to, file: c.differs.file });
+      return fmt("profileMoveDiffers", {
+        file: c.differs.file,
+        field: labels[c.differs.field] ?? "",
+        from: c.differs.from || t("colEmpty"),
+        to: c.differs.to || t("colEmpty"),
+      });
+    };
+    // the first profile that reads the files the same way is the one offered
+    const first = (others.find((x) => !checks.get(x.id)!.differs) ?? others[0]!).id;
+    const n = checks.get(first)!.files;
+    const body = html`<p>${fmt("profileMoveAsk", { name: from.name, files: plural(n, "nFilesOne", "nFiles") })}</p>
+      <label class="field"
+        >${t("profileMoveTo")}<select name="to">
+          ${raw(others.map((x) => html`<option value="${x.id}" ${raw(x.id === first ? "selected" : "")}>${x.name}</option>`).join(""))}
+        </select></label
+      >
+      <p class="small" data-move-result></p>`;
+    const answer = await askFields(
+      body,
+      (d) => {
+        const select = d.querySelector<HTMLSelectElement>("select")!;
+        const line = d.querySelector<HTMLElement>("[data-move-result]")!;
+        const ok = d.querySelector<HTMLButtonElement>('[data-d="ok"]')!;
+        const show = () => {
+          const differs = checks.get(select.value)!.differs !== null;
+          line.textContent = result(select.value);
+          line.classList.toggle("bad-text", differs);
+          line.classList.toggle("muted", !differs);
+          ok.disabled = differs;
+        };
+        select.addEventListener("change", show);
+        show();
+      },
+      { ok: t("profileMoveOk") },
+    );
+    const to = answer?.to;
+    if (!to || checks.get(to)?.differs) return;
+    this.session.change((proj) => moveProfileFiles(proj, id, to));
   }
 
   /** The built-in preprocessors: what each does and which file profiles use it. */
@@ -1924,7 +2031,7 @@ export class SettingsScreen {
     this.preview = null;
     const box = this.root.querySelector("[data-preview]");
     if (box) box.innerHTML = "";
-    const dirty = this.dirty();
+    const dirty = this.pageDirty();
     for (const b of this.root.querySelectorAll<HTMLButtonElement>("button[data-act=preview], button[data-act=discard]"))
       b.disabled = !dirty;
     const label = this.root.querySelector("[data-dirty]");
@@ -2253,7 +2360,8 @@ export class SettingsScreen {
         break;
       case "delProfile": {
         const id = btn.dataset.id ?? "";
-        this.session.change((proj) => proj.setProfiles(proj.getProfiles().filter((x) => x.id !== id)));
+        if (this.project?.getSourceFiles().some((f) => f.profileId === id)) void this.moveProfile(id);
+        else this.session.change((proj) => proj.setProfiles(proj.getProfiles().filter((x) => x.id !== id)));
         break;
       }
     }

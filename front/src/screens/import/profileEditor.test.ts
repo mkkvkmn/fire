@@ -1,10 +1,20 @@
-// The file profile editor's column roles and date examples (no DOM).
+// The file profile editor's column roles, profile list, save order and date examples (no DOM).
+import type { SqlJsStatic } from "sql.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Project } from "../../storage/project";
 import { fmt, plural, setLang, t } from "../../ui/texts";
 import { MAX_FILE_BYTES } from "../../engine/limits";
+import { PRESETS } from "../../engine/presets";
+import { defaultProfile } from "../../engine/profiles";
+import type { SourceProfile } from "../../engine/types";
+import { checkProfileMove, importFile, moveProfileFiles, rebuildLedger, updateProfile } from "../../project/service";
+import { Staging } from "../../project/staging";
+import { Project as ProjectFile } from "../../storage/project";
+import { loadSqlJs } from "../../storage/sqljs";
 import { countOpenFiles, dateExample, fileProblemText, ProfileEditor } from "./profileEditor";
 
+/** A made-up file with the columns of the ready-made "nordea" template. */
+const NORDEA_FILE = new TextEncoder().encode("Kirjauspäivä;Määrä;Otsikko;Maksaja\r\n2026/02/01;-1,00;Kauppa;A\r\n");
 const FILE = new TextEncoder().encode("Päivä;Summa;Saaja;Viesti;Tili\r\n1.2.2024;-12,50;Prisma;KORTTIOSTO;FI00\r\n");
 /** Only what the editor reads from a project. */
 const project = { getProfiles: () => [] } as unknown as Project;
@@ -37,6 +47,341 @@ describe("profile editor", () => {
     expect(ed.draft.columns.amount).toBe("");
     ed.setRole("Tili", "");
     expect(ed.draft.accountColumn).toBeUndefined();
+  });
+
+  describe("the file profile list", () => {
+    const saved: SourceProfile = {
+      ...structuredClone(PRESETS[0]!),
+      id: "p-saved",
+      name: "old-bank.v1",
+      filePattern: "old-bank",
+      account: "Old account",
+    };
+    const withSaved = {
+      getProfiles: () => [saved],
+      getSplits: () => [],
+      getSettings: () => ({ accountOwners: {} }),
+    } as unknown as Project;
+    const selected = (ed: ProfileEditor) =>
+      [
+        ...(/<select data-pf="use"[^>]*>([\s\S]*?)<\/select>/.exec(ed.render("Me", ""))?.[1] ?? "").matchAll(/value="([^"]*)" selected/g),
+      ].map((m) => m[1]);
+
+    it("keeps a picked profile selected and applies it, also when its columns are not in the file", () => {
+      const ed = new ProfileEditor(withSaved, "bank.csv", FILE, "");
+      // a new profile: no list of saved profiles
+      expect(ed.mode).toBe("new");
+      expect(ed.render("Me", "")).not.toContain('data-pf="use"');
+      ed.setMode("saved");
+      expect(selected(ed)).toEqual(["p-saved"]);
+      expect(ed.draft).toEqual(saved);
+      expect(ed.problem()).toContain("Kirjauspäivä");
+      ed.guess();
+      expect(selected(ed)).toEqual(["p-saved"]);
+      ed.setMode("new");
+      expect(ed.mode).toBe("new");
+      expect(ed.draft.id).not.toBe("p-saved");
+    });
+
+    it("lists only saved profiles, and a saved one has no name or pattern field to fill", () => {
+      const ed = new ProfileEditor(withSaved, "old-bank_2.csv", FILE, "p-saved");
+      const page = ed.render("Me", "");
+      expect(ed.mode).toBe("saved");
+      expect(page).not.toContain('data-pf="name"');
+      expect(page).not.toContain('data-pf="filePattern"');
+      for (const preset of PRESETS) expect(page).not.toContain(preset.id);
+      expect(page).toContain(saved.filePattern);
+    });
+
+    it("offers no choice between new and saved when the project has no profile", () => {
+      const none = { ...withSaved, getProfiles: () => [] } as unknown as Project;
+      const page = new ProfileEditor(none, "bank.csv", FILE, "").render("Me", "");
+      expect(page).not.toContain('data-imp="profileMode"');
+      expect(page).toContain(t("startFromGuess"));
+      expect(page).not.toContain('data-pf="start"');
+    });
+
+    it("starts a new profile from the template whose columns the file has, whatever the file is called", () => {
+      const ed = new ProfileEditor(withSaved, "tapahtumat_2026.csv", NORDEA_FILE, "");
+      expect(ed.templates.map((x) => x.id)).toEqual(["preset-nordea"]);
+      expect(ed.draft.columns.date).toBe("Kirjauspäivä");
+      // the name and the pattern are the file's, not the template's
+      expect([ed.draft.name, ed.draft.filePattern, ed.draft.account]).toEqual(["tapahtumat", "tapahtumat", "tapahtumat"]);
+      expect(ed.recognises()).toBe(true);
+      const page = ed.render("Me", "");
+      expect(page).toMatch(/value="preset-nordea" selected/);
+      expect(page).toContain(t("startFromTemplate"));
+      // "Arvaa tiedostosta" in the same list starts from a guess
+      ed.use("");
+      expect(ed.render("Me", "")).toContain(t("startFromGuess"));
+      expect(ed.render("Me", "")).toMatch(/<option value="" selected/);
+    });
+
+    it("offers no template to a file that has none's columns: a preprocessor's own columns do not count", () => {
+      const ed = new ProfileEditor(withSaved, "nordea.csv", FILE, "");
+      expect(ed.templates).toEqual([]);
+      expect(ed.draft.name).toBe("nordea");
+    });
+
+    it("says whether the file name pattern recognises the open file", () => {
+      const ed = new ProfileEditor(withSaved, "bank.csv", FILE, "");
+      expect(ed.patternNote()).toBe(t("patternHint"));
+      ed.setField("filePattern", "other");
+      expect(ed.patternNote()).toBe(t("patternMisses"));
+    });
+
+    it("never saves a ready-made or new profile over the saved one picked before it", () => {
+      for (const opened of ["", "p-saved"]) {
+        const ed = new ProfileEditor(withSaved, "bank.csv", FILE, opened);
+        ed.use("p-saved");
+        ed.use(PRESETS[1]!.id);
+        expect(ed.draft.id).not.toBe("p-saved");
+        ed.use("p-saved");
+        ed.use("");
+        expect(ed.draft.id).not.toBe("p-saved");
+      }
+    });
+  });
+
+  describe("saving beside the other saved profiles", () => {
+    let SQL: SqlJsStatic;
+    beforeAll(async () => {
+      SQL = await loadSqlJs();
+      setLang("en");
+    });
+    afterAll(() => setLang("fi"));
+
+    const bank = defaultProfile({
+      id: "bank",
+      name: "bank",
+      filePattern: "bank",
+      delimiter: ";",
+      account: "Bank",
+      columns: { date: "Päivä", amount: "Summa", description: ["Saaja"], info: [] },
+    });
+    const card = { ...bank, id: "card", name: "card", filePattern: "card", account: "Card" };
+    const make = () => {
+      const p = ProjectFile.create(SQL);
+      p.setSettings({ defaultOwner: "a" });
+      p.setProfiles([bank, card]);
+      return p;
+    };
+    /** A new profile for a file, with the columns chosen. */
+    const newFor = (p: ProjectFile, name: string) => {
+      const ed = new ProfileEditor(p, name, FILE, "");
+      ed.setRole("Päivä", "date");
+      ed.setRole("Summa", "amount");
+      ed.setRole("Saaja", "description");
+      return ed;
+    };
+    /** What Save does in the import. */
+    const save = (p: ProjectFile, ed: ProfileEditor) => {
+      const staging = new Staging();
+      staging.add(p, [{ name: ed.fileName, bytes: FILE }]);
+      staging.useProfile(p, staging.files[0]!.key, ed.draft);
+    };
+    const order = (p: ProjectFile) => p.getProfiles().map((x) => x.name);
+    const nextGets = (p: ProjectFile, name: string) => {
+      const staging = new Staging();
+      staging.add(p, [{ name, bytes: FILE }]);
+      return p.getProfiles().find((x) => x.id === staging.files[0]!.profileId)?.name;
+    };
+
+    it("edits only the opened profile in the stored profile's editor, which has no profile list", () => {
+      const p = make();
+      importFile(p, "bank.csv", FILE, bank);
+      const ed = new ProfileEditor(p, "bank.csv", FILE, "bank", true);
+      expect(ed.render("a", "")).not.toContain('data-pf="use"');
+      expect(ed.render("a", "")).toContain('data-pf="name"');
+      ed.setField("accountName", "Other");
+      expect(ed.problem()).toBe("");
+      updateProfile(p, ed.draft);
+      expect(p.getProfiles()).toEqual([{ ...bank, account: "Other" }, card]);
+    });
+
+    it("edits the name, pattern and account of a stored profile that has no imported file", () => {
+      const p = make();
+      const ed = new ProfileEditor(p, "", new Uint8Array(), "card", true);
+      const page = ed.render("a", "");
+      expect(page).toContain('data-pf="name" value="card"');
+      expect(page).toContain('data-pf="filePattern" value="card"');
+      expect(page).toContain('data-pf="accountName" value="Card"');
+      expect(page).not.toContain("data-preview");
+      // Save is on with no file to read; the name and pattern rules still hold
+      expect(ed.problem()).toBe("");
+      ed.setField("name", "bank");
+      expect(ed.fieldProblem()?.field).toBe("name");
+      ed.setField("name", "credit card");
+      ed.setField("filePattern", "cc");
+      expect(ed.fieldProblem()).toBeNull();
+      updateProfile(p, ed.draft);
+      expect(p.getProfiles()[1]).toEqual({ ...card, name: "credit card", filePattern: "cc" });
+    });
+
+    it("puts a new profile ahead of the saved ones that recognise the file, and says so first", () => {
+      const p = make();
+      const ed = newFor(p, "bank-march.csv");
+      ed.setField("name", "march");
+      expect(ed.replaceNote()).toBe(fmt("profileReplaces", { name: "bank" }));
+      expect(ed.problem()).toBe("");
+      expect(ed.fieldProblem()).toBeNull();
+      save(p, ed);
+      expect(order(p)).toEqual(["march", "bank", "card"]);
+      expect(nextGets(p, "bank-march.csv")).toBe("march");
+    });
+
+    it("keeps the order for a new profile whose pattern does not match the file", () => {
+      const p = make();
+      const ed = newFor(p, "bank-march.csv");
+      ed.setField("name", "march");
+      ed.setField("filePattern", "other");
+      expect(ed.replaceNote()).toBe("");
+      save(p, ed);
+      expect(order(p)).toEqual(["bank", "card", "march"]);
+    });
+
+    it("moves a picked profile ahead only when its own pattern matches the file", () => {
+      const p = make();
+      const wide = { ...card, id: "wide", name: "wide", filePattern: "ba" };
+      p.setProfiles([card, bank, wide]);
+      const ed = newFor(p, "bank.csv");
+      ed.use("card");
+      expect(ed.replaceNote()).toBe("");
+      save(p, ed);
+      expect(order(p)).toEqual(["card", "bank", "wide"]);
+      ed.use("wide");
+      save(p, ed);
+      expect(order(p)).toEqual(["card", "wide", "bank"]);
+      expect(nextGets(p, "bank.csv")).toBe("wide");
+    });
+
+    it("adds the file's name to a picked saved profile that does not recognise it, and Save keeps it", () => {
+      const p = make();
+      const ed = newFor(p, "other_2026.csv");
+      ed.use("card");
+      expect(ed.recognises()).toBe(false);
+      expect(ed.render("a", "")).toContain('data-imp="addPattern"');
+      ed.addPattern();
+      expect(ed.recognises()).toBe(true);
+      expect(ed.render("a", "")).not.toContain('data-imp="addPattern"');
+      expect(ed.fieldProblem()).toBeNull();
+      save(p, ed);
+      expect(p.getProfiles().map((x) => [x.name, x.filePattern])).toEqual([
+        ["bank", "bank"],
+        ["card", "card|other"],
+      ]);
+      // the old name and the new one both get the profile
+      expect(nextGets(p, "other_2027.csv")).toBe("card");
+      expect(nextGets(p, "card.csv")).toBe("card");
+    });
+
+    it("gives a new profile the first name no saved one has, from a guess or from a template", () => {
+      const p = make();
+      p.setProfiles([bank, { ...card, name: "bank 2" }]);
+      const ed = new ProfileEditor(p, "bank.csv", FILE, "");
+      expect(ed.draft.name).toBe("bank 3");
+      expect(ed.draft.filePattern).toBe("bank");
+      expect(ed.fieldProblem()).toBeNull();
+      const fromTemplate = new ProfileEditor(p, "bank.csv", NORDEA_FILE, "");
+      expect(fromTemplate.templates).toHaveLength(1);
+      expect(fromTemplate.draft.name).toBe("bank 3");
+    });
+
+    it("gives a saved profile to the other staged files that had none and match it", () => {
+      const p = make();
+      const staging = new Staging();
+      staging.add(p, [
+        { name: "shop_1.csv", bytes: FILE },
+        { name: "shop_2.csv", bytes: FILE },
+        { name: "till.csv", bytes: FILE },
+        { name: "card.csv", bytes: FILE },
+      ]);
+      const ed = newFor(p, "shop_1.csv");
+      staging.useProfile(p, staging.files[0]!.key, ed.draft);
+      expect(staging.files.map((f) => f.profileId)).toEqual([ed.draft.id, ed.draft.id, "", "card"]);
+    });
+
+    it("puts a waiting file back to no profile when its profile is deleted, and gives it one that fits later", () => {
+      const p = make();
+      const staging = new Staging();
+      staging.add(p, [{ name: "card.csv", bytes: FILE }]);
+      expect(staging.files[0]!.rows).toHaveLength(1);
+      p.setProfiles([bank]);
+      staging.read(p);
+      expect([staging.files[0]!.profileId, staging.files[0]!.recognised, staging.files[0]!.rows.length]).toEqual(["", false, 0]);
+      p.setProfiles([bank, { ...card, id: "card-2" }]);
+      staging.read(p);
+      expect([staging.files[0]!.profileId, staging.files[0]!.recognised, staging.files[0]!.rows.length]).toEqual(["card-2", true, 1]);
+    });
+
+    it("moves a profile's imported files to a profile that reads them the same, and deletes the first", () => {
+      const p = make();
+      const twin = { ...bank, id: "twin", name: "bank 2", filePattern: "other" };
+      p.setProfiles([bank, card, twin]);
+      importFile(p, "bank.csv", FILE, bank);
+      rebuildLedger(p);
+      const before = p.getLedger();
+      expect(before).toHaveLength(1);
+      expect(checkProfileMove(p, "bank", "twin")).toEqual({ files: 1, rows: 1, differs: null });
+      expect(moveProfileFiles(p, "bank", "twin")).toBe(true);
+      expect(p.getProfiles().map((x) => x.id)).toEqual(["card", "twin"]);
+      expect(p.getSourceFiles().map((f) => f.profileId)).toEqual(["twin"]);
+      expect(p.getLedger()).toEqual(before);
+    });
+
+    it("refuses the move, and says what differs, when the target profile gives another row", () => {
+      const p = make();
+      importFile(p, "bank.csv", FILE, bank);
+      rebuildLedger(p);
+      const before = p.getLedger();
+      // another account name
+      expect(checkProfileMove(p, "bank", "card").differs).toEqual({ file: "bank.csv", field: "account", from: "Bank", to: "Card" });
+      expect(moveProfileFiles(p, "bank", "card")).toBe(false);
+      expect(p.getProfiles().map((x) => x.id)).toEqual(["bank", "card"]);
+      expect(p.getSourceFiles().map((f) => f.profileId)).toEqual(["bank"]);
+      expect(p.getLedger()).toEqual(before);
+      // another sign
+      p.setProfiles([bank, { ...bank, id: "flip", name: "flip", sign: { kind: "flip" } }]);
+      expect(checkProfileMove(p, "bank", "flip").differs).toEqual({ file: "bank.csv", field: "amount", from: "-12.5", to: "12.5" });
+      // a profile that does not read the file: another separator, or a column the file does not have
+      p.setProfiles([bank, { ...bank, id: "comma", name: "comma", delimiter: "," }]);
+      expect(checkProfileMove(p, "bank", "comma").differs).toEqual({ file: "bank.csv", field: "read", from: "", to: "" });
+      p.setProfiles([bank, { ...bank, id: "x", name: "x", columns: { ...bank.columns, info: ["Missing"] } }]);
+      expect(checkProfileMove(p, "bank", "x").differs?.field).toBe("read");
+      // not to itself, and not to a profile that is not there
+      expect(checkProfileMove(p, "bank", "bank").differs).not.toBeNull();
+      expect(checkProfileMove(p, "bank", "gone").differs).not.toBeNull();
+    });
+
+    it("refuses at the field an empty name or pattern and a name another profile has", () => {
+      const p = make();
+      const ed = newFor(p, "other.csv");
+      ed.setField("name", " card ");
+      expect(ed.fieldProblem()).toEqual({ field: "name", text: fmt("profileNameTaken", { name: "card" }) });
+      ed.setField("name", "");
+      expect(ed.fieldProblem()).toEqual({ field: "name", text: t("needProfileName") });
+      expect(ed.problem()).toBe("");
+      ed.setField("name", "other");
+      ed.setField("filePattern", "");
+      expect(ed.fieldProblem()).toEqual({ field: "filePattern", text: t("needProfilePattern") });
+      // Save stays enabled: pressing it shows the field
+      expect(ed.problem()).toBe("");
+      p.setProfiles([bank, { ...card, name: "bank" }]);
+      expect(new ProfileEditor(p, "bank.csv", FILE, "bank", true).fieldProblem()).toBeNull();
+    });
+
+    it("opens a recognised file on its saved profile and an unrecognised one on a new profile", () => {
+      const p = make();
+      expect(new ProfileEditor(p, "bank.csv", FILE, "bank").mode).toBe("saved");
+      const ed = new ProfileEditor(p, "other.csv", FILE, "");
+      expect(ed.mode).toBe("new");
+      // "Tallennettu profiili" takes the profile that knows the file's name, else the first
+      ed.setMode("saved");
+      expect(ed.choice).toBe("bank");
+      const known = new ProfileEditor(p, "card_2.csv", FILE, "");
+      known.setMode("saved");
+      expect(known.choice).toBe("card");
+    });
   });
 
   it("puts the reading settings back on Peruuta, keeps them on Käytä, and knows when something changed", () => {

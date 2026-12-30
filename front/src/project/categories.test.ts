@@ -21,8 +21,7 @@ import {
   rowCounts,
   syncCategories,
 } from "./categories";
-import { isEmptyDiff } from "../engine/diff";
-import { previewLock, saveDraft, setLock } from "./service";
+import { saveDraft, setLock } from "./service";
 
 let SQL: SqlJsStatic;
 beforeAll(async () => {
@@ -212,12 +211,13 @@ describe("the category list", () => {
     expect(p.getFixes().find((f) => f.id === "9")?.category).toBe("lahjoitukset");
   });
 
-  it("gives a renamed locked target row its new id, so the lock preview shows no change", () => {
+  it("gives a renamed locked target row its new id, so nothing waits when the lock opens", () => {
     const p = migrated();
     renameCategory(p, node("menot", "ruoka"), "ruokaostokset");
     const jan = p.getLedger().find((r) => r.rowType === "Target" && r.month === "2025-01")!;
     expect(jan.rowId).toBe("target:Ruokabudjetti:oma:menot:ruokaostokset::2025-01");
-    expect(isEmptyDiff(previewLock(p, ""))).toBe(true);
+    setLock(p, "");
+    expect(p.getSettings().held).toEqual({});
   });
 
   it("leaves a fix without a transaction alone when its category is in more than one class", () => {

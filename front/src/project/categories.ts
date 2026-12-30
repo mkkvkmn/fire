@@ -10,8 +10,7 @@ import {
   type CategoryEntry,
   type CategoryPath,
 } from "../engine/categories";
-import { isLocked } from "../engine/lock";
-import { targetRowId } from "../engine/targets";
+import { withTargetId } from "../engine/targets";
 import type { Fix, LedgerRow } from "../engine/types";
 import type { Project } from "../storage/project";
 import { reservedNode } from "../engine/reserved";
@@ -225,8 +224,7 @@ export function deleteCategory(project: Project, node: CategoryPath): void {
 /**
  * Renames a node everywhere it is stored: the list, rules, fixes (and their parts), targets and the
  * ledger rows of every month, locked ones too: a rename changes no amount, and a locked row left
- * with the old name would keep it in the reports and in the list. The locked months that have the
- * name are written here; the rebuild of saveDraft writes the open months.
+ * with the old name would keep it in the reports and in the list.
  */
 export function renameCategory(project: Project, node: CategoryPath, to: string): void {
   const list = project.getSettings().categories;
@@ -235,35 +233,26 @@ export function renameCategory(project: Project, node: CategoryPath, to: string)
   if (problem) throw new Error(`cannot rename ${node.subCategory || node.category} to "${to}": ${problem}`);
   const name = to.trim();
   const places = new Map(fixPlaces(project).map((x) => [x.id, x.at]));
-  const lockedThrough = project.getSettings().lockedThrough;
   project.transaction(() => {
     const fixes = project.getFixes().map((f) => {
       if (f.parts) return { ...f, parts: f.parts.map((p) => renamedIn(p, node, name)) };
       return renamedIn(f, node, name, places.get(f.id) ?? pathOf({}));
     });
-    // the locked months only: the rebuild below writes the open months from the renamed settings
-    const locked = project.getLedger().filter((r) => isLocked(r.month, lockedThrough));
-    const next = locked.map((r) => renamedRow(r, node, name));
-    const months = new Set(next.filter((r, i) => r !== locked[i]).map((r) => r.month));
-    if (months.size > 0) project.replaceLedger(next, months);
     project.setSettings({ categories: renameNode(list, node, name) });
-    saveDraft(project, {
-      rules: project.getRules().map((r) => renamedIn(r, node, name)),
-      targets: project.getTargets().map((x) => renamedIn(x, node, name)),
-      fixes,
-    });
+    saveDraft(
+      project,
+      {
+        rules: project.getRules().map((r) => renamedIn(r, node, name)),
+        targets: project.getTargets().map((x) => renamedIn(x, node, name)),
+        fixes,
+      },
+      (r) => renamedRow(r, node, name),
+    );
   });
 }
 
-/** A ledger row renamed; a target row also gets the id its renamed target gives it (targetRows). */
+/** A ledger row renamed; a target row also gets the id its renamed target gives it. */
 function renamedRow(r: LedgerRow, node: CategoryPath, name: string): LedgerRow {
   const out = renamedIn(r, node, name);
-  if (out === r || r.rowType !== "Target") return out;
-  return {
-    ...out,
-    rowId: targetRowId(
-      { name: r.description, owner: r.owner, class: out.class, category: out.category, subCategory: out.subCategory },
-      r.month,
-    ),
-  };
+  return out === r || r.rowType !== "Target" ? out : withTargetId(out);
 }

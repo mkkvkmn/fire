@@ -8,16 +8,7 @@ import type { Session } from "../../app/session";
 import { amountMatchOf, type Categorizable } from "../../engine/categorize";
 import type { AmountMatch, Fix, FixPart, LedgerRow, Rule, SourceRow } from "../../engine/types";
 import type { RuleOrigin } from "../settingsScreen";
-import {
-  acceptLate,
-  decideDuplicates,
-  deleteFix,
-  dropInvalid,
-  ignoreLate,
-  members,
-  saveProfile,
-  updateProfile,
-} from "../../project/service";
+import { acceptLate, decideDuplicates, deleteFix, dropInvalid, ignoreLate, members, updateProfile } from "../../project/service";
 import type { Project } from "../../storage/project";
 import { pickWithInput } from "../../storage/projectFile";
 import { bindCombos, combo, type ComboOption } from "../../ui/combo";
@@ -423,11 +414,14 @@ export class ImportScreen {
     if (this.editor?.key !== key) {
       this.editor = { key, ed: new ProfileEditor(this.project, f.name, f.bytes, f.profileId) };
     }
+    // the file's own profile is named only while the list shows it
     const pill = fileProblemText(f.bytes)
       ? html`<span class="pill err">${t("profileReadError")}</span>`
       : f.profileId === ""
         ? html`<span class="pill warn">${t("profileMissing")}</span>`
-        : html`<span class="pill ok">${raw(icon("check"))}${t(f.recognised ? "profileRecognised" : "profileChosen")}</span>`;
+        : f.profileId === this.editor.ed.choice
+          ? html`<span class="pill ok">${raw(icon("check"))}${t(f.recognised ? "profileRecognised" : "profileChosen")}</span>`
+          : "";
     const p = this.project;
     return this.editor.ed.render(p.getSettings().defaultOwner, pill);
   }
@@ -449,12 +443,9 @@ export class ImportScreen {
       .filter((f) => f.profileId === id)
       .pop();
     const bytes = file ? p.getSourceFileBytes(file.id) : null;
-    if (!file || !bytes)
-      return html`<div class="note warn">
-        ${raw(icon("alert"))}
-        <div>${t("noSampleFile")} <a href="${this.profileBack.href}">${this.profileBack.label}</a></div>
-      </div>`;
-    if (this.editor?.profileId !== id) this.editor = { key: -1, profileId: id, ed: new ProfileEditor(p, file.name, bytes, id) };
+    // with no imported file the editor has the name, the file name pattern and the account name only
+    if (this.editor?.profileId !== id)
+      this.editor = { key: -1, profileId: id, ed: new ProfileEditor(p, bytes ? file!.name : "", bytes ?? new Uint8Array(), id, true) };
     return this.editor.ed.render(p.getSettings().defaultOwner, html`<span class="pill">${t("storedProfile")}</span>`, this.profileBack);
   }
 
@@ -481,6 +472,14 @@ export class ImportScreen {
   private saveEditor(): void {
     const e = this.editor;
     if (!e || e.ed.problem()) return;
+    const wrong = e.ed.fieldProblem();
+    if (wrong) {
+      // the message is at the field, at the top of the page
+      const input = this.root.querySelector<HTMLInputElement>(`input[data-pf="${wrong.field}"]`);
+      input?.focus({ preventScroll: true });
+      input?.scrollIntoView({ block: "center" });
+      return;
+    }
     if (e.key === -1) {
       const profile = structuredClone(e.ed.draft);
       if (profile.id !== e.profileId) profile.id = e.profileId!;
@@ -498,19 +497,7 @@ export class ImportScreen {
       location.hash = this.profileBack.href;
       return;
     }
-    const profile = structuredClone(e.ed.draft);
-    const exists = this.project.getProfiles().some((p) => p.id === profile.id);
-    const used = this.project.getSourceFiles().some((f) => f.profileId === profile.id);
-    this.session.change((proj) => {
-      if (exists && used) updateProfile(proj, profile);
-      else saveProfile(proj, profile);
-    });
-    this.flow.staging.setProfile(this.project, e.key, profile.id);
-    // A saved profile may also fit other staged files that had none.
-    for (const f of this.flow.staging.files) {
-      if (f.profileId === "" && new RegExp(`^(?:${profile.filePattern})`).test(f.name))
-        this.flow.staging.setProfile(this.project, f.key, profile.id);
-    }
+    this.session.change((proj) => this.flow.staging.useProfile(proj, e.key, structuredClone(e.ed.draft)));
     this.editor = null;
     location.hash = "#/import/files";
     this.rerender();
@@ -978,7 +965,7 @@ export class ImportScreen {
       dupSection(this.project, review.duplicateGroups),
       orphanSection(review.failedFixes),
       invalidSection(this.project, st, review.invalid),
-      lateSection(this.project, this.flow.staging, stagedLate, review.late),
+      lateSection(this.project, this.flow.staging, stagedLate, review.late, [...data.preview.rows, ...review.lateLedger]),
     ].join("");
     const preview = st.empty ? "" : this.previewSection();
     const nAdd = data.preview.rows.length
@@ -1318,6 +1305,17 @@ export class ImportScreen {
         this.editor?.ed.dropMissing();
         this.redraw();
         break;
+      // "Uusi profiili" or "Tallennettu profiili": the focus stays on the choice
+      case "profileMode":
+        this.editor?.ed.setMode(b.dataset.mode === "saved" ? "saved" : "new");
+        this.redraw();
+        this.root.querySelector<HTMLElement>(`[data-imp="profileMode"][data-mode="${b.dataset.mode}"]`)?.focus();
+        break;
+      case "addPattern":
+        this.editor?.ed.addPattern();
+        this.redraw();
+        this.root.querySelector<HTMLElement>('select[data-pf="use"]')?.focus();
+        break;
       case "saveProfile":
         this.saveEditor();
         break;
@@ -1462,11 +1460,13 @@ export class ImportScreen {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const ed = this.editor?.ed;
     if (ed && el.dataset.pf) {
-      if (el.dataset.pf === "use") {
+      if (el.dataset.pf === "use" || el.dataset.pf === "start") {
         ed.use(el.value);
         this.redraw();
         return;
       }
+      // taken as typed (onInput): a redraw when the field is left would swallow a press on Save
+      if (el.dataset.pf === "name" || el.dataset.pf === "filePattern") return;
       const reread = ed.setField(el.dataset.pf, el.value);
       if (reread) ed.reload();
       this.redraw();
@@ -1546,14 +1546,26 @@ export class ImportScreen {
   private refreshEditorPreview(): void {
     const ed = this.editor?.ed;
     const box = this.root.querySelector<HTMLElement>("[data-preview]");
-    if (!ed || !box) return;
+    if (!ed) return;
     const p = this.project;
-    box.innerHTML = ed.previewCard(p.getSettings().defaultOwner);
+    // no preview in the editor of a profile with no file
+    if (box) box.innerHTML = ed.previewCard(p.getSettings().defaultOwner);
     const problem = ed.problem();
     const pr = this.root.querySelector("[data-problem]");
     if (pr) pr.textContent = ed.saveNote();
     const save = this.root.querySelector<HTMLButtonElement>('[data-imp="saveProfile"]');
     if (save) save.disabled = problem !== "";
+    const show = (el: HTMLElement | null, text: string) => {
+      if (!el) return;
+      el.textContent = text;
+      el.hidden = text === "";
+    };
+    const wrong = ed.fieldProblem();
+    for (const el of this.root.querySelectorAll<HTMLElement>("[data-field-error]"))
+      show(el, wrong && wrong.field === el.dataset.fieldError ? wrong.text : "");
+    show(this.root.querySelector("[data-replace-note]"), ed.replaceNote());
+    const pattern = this.root.querySelector("[data-pattern-note]");
+    if (pattern) pattern.textContent = ed.patternNote();
   }
 }
 

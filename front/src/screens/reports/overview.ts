@@ -9,7 +9,6 @@ import {
   INVESTMENT_CATEGORIES,
   kassaVuosina,
   lastInvestmentMonth,
-  lastYear,
   menot,
   nettovarallisuus,
   saasto,
@@ -22,7 +21,7 @@ import {
   type Model,
   type RowFilter,
 } from "../../analytics/measures";
-import { addMonths, monthsBetween, shiftPeriod, type Period } from "../../analytics/period";
+import { addMonths, monthsBack, monthsBetween, shiftPeriod, type Period } from "../../analytics/period";
 import type { ReportState } from "../../app/reportState";
 import type { FireSettings } from "../../storage/project";
 import { renderChart, type Series } from "../../ui/charts";
@@ -34,7 +33,7 @@ import { icon, type IconName } from "../../ui/icons";
 import { PeriodPicker, periodName } from "../../ui/periodPicker";
 import { bindTabKeys, showSelectedTabs, tabButton } from "../../ui/tabs";
 import { fmt, t, type TextKey } from "../../ui/texts";
-import { bindFilterBar, eur, num, pct, reportBar } from "./common";
+import { bindFilterBar, eur, num, pct, periodLabel, reportBar } from "./common";
 import { pickGoal, pickedGoals } from "./goalPick";
 
 type Main = "flows" | "wealth" | "fire";
@@ -228,6 +227,8 @@ export class OverviewScreen {
   private rowPick: { kind: FlowKind; key: string; label: string; filter: RowFilter } | null = null;
   /** The lines of the table drawn last, by key: what a click on a line's name picks. */
   private rowLines = new Map<string, { label: string; filter: RowFilter }>();
+  /** The same for a line of the Varat or Velat table. */
+  private balPick: { cls: "varat" | "velat"; key: string; label: string; filter: RowFilter } | null = null;
   private readonly picker: PeriodPicker;
 
   constructor(
@@ -297,7 +298,7 @@ export class OverviewScreen {
     }
     this.picker.set(p.from, p.to);
     const vsSel = html`<select data-rf="vs" aria-label="${t("comparison")}">
-      ${raw((["prevYear", "target", "none"] as const).map((v) => html`<option value="${v}" ${raw(this.state.filters.vs === v ? "selected" : "")}>${t(VS_LABEL[v])}</option>`).join(""))}
+      ${raw((["prevYear", "target", "none"] as const).map((v) => html`<option value="${v}" ${raw(this.state.filters.vs === v ? "selected" : "")}>${v === "prevYear" ? this.earlierText("vsPrevYear", "vsYearsEarlier") : t(VS_LABEL[v])}</option>`).join(""))}
     </select>`;
     this.root.innerHTML = html` <div class="page-head">
         <div>
@@ -327,6 +328,22 @@ export class OverviewScreen {
 
   // ---- comparison
 
+  /**
+   * How many months back the "earlier" comparison lies, for the period chosen in the bar: 12 for up
+   * to a year, 24 for up to two. One number for the whole page, so a chart bar and the table that
+   * a click on it opens compare with the same months.
+   */
+  private back(): number {
+    const p = this.state.period();
+    return p ? monthsBack(p) : 12;
+  }
+
+  /** A label of the earlier comparison: the "previous year" text, or the "{n} years earlier" one for a longer period. */
+  private earlierText(year: TextKey, years: TextKey, vars: Record<string, string> = {}): string {
+    const n = this.back() / 12;
+    return n === 1 ? fmt(year, vars) : fmt(years, { ...vars, n: String(n) });
+  }
+
   private vs(): "prevYear" | "target" | "none" {
     const v = this.state.filters.vs;
     return v === "target" && !this.state.targetModel()?.rows.length ? "prevYear" : v;
@@ -337,7 +354,7 @@ export class OverviewScreen {
     const vs = this.vs();
     if (vs === "none") return null;
     if (vs === "target") return measure(this.state.targetModel()!, p, f);
-    return lastYear(m, p, measure, f);
+    return measure(m, shiftPeriod(p, -this.back()), f);
   }
 
   /**
@@ -397,7 +414,7 @@ export class OverviewScreen {
   private cards(m: Model, p: Period): string {
     const snap = snapshotMonth(m, p) ?? p.to;
     const vs = this.vs();
-    const before = vs === "none" ? null : addMonths(snap, -12);
+    const before = vs === "none" ? null : addMonths(snap, -this.back());
     const row = (ic: IconName, label: string, sub: string, value: string, delta: string, extra = "") =>
       html`<div class="row">
         ${raw(icon(ic))}<span class="k">${label}${raw(sub ? html`<small>${sub}</small>` : "")}</span
@@ -406,7 +423,8 @@ export class OverviewScreen {
 
     // Tunnusluvut
     const sp = saastoPct(m, p);
-    const spBefore = vs === "none" ? null : vs === "target" ? saastoPct(this.state.targetModel()!, p) : saastoPct(m, shiftPeriod(p, -12));
+    const spBefore =
+      vs === "none" ? null : vs === "target" ? saastoPct(this.state.targetModel()!, p) : saastoPct(m, shiftPeriod(p, -this.back()));
     const spDelta =
       sp !== null && spBefore !== null
         ? this.delta(sp, spBefore, true, fmt("ppUnit", { n: formatNumber((sp - spBefore) * 100, { change: true }) }))
@@ -538,7 +556,7 @@ export class OverviewScreen {
       ? html`<button type="button" class="pill accent chip" data-focusclear title="${t("focusClear")}">
           ${fmt("focusChip", { p: periodName(this.focus.from, this.focus.to) })} ${raw(icon("x"))}
         </button>`
-      : html`<span class="muted small focus-hint">${t("focusHint")}</span>`;
+      : html`<span class="muted small focus-hint">${t(this.flowTab === "all" ? "focusHintColumn" : "focusHint")}</span>`;
     // a line picked in the table belongs to its tab: another tab has other lines
     if (this.rowPick && this.rowPick.kind !== this.flowTab) this.rowPick = null;
     const rp = this.rowPick;
@@ -640,8 +658,9 @@ export class OverviewScreen {
     const vs = this.vs();
     if (vs === "none") return [];
     const tm = this.state.targetModel()!;
-    const values = bs.map((b) => (vs === "target" ? measure(tm, b.period, f) : measure(m, shiftPeriod(b.period, -12), f)));
-    return [{ name: fmt(vs === "target" ? "seriesTarget" : "seriesPrevYear", { name }), role: "vrt", kind, dash: kind === "line", values }];
+    const values = bs.map((b) => (vs === "target" ? measure(tm, b.period, f) : measure(m, shiftPeriod(b.period, -this.back()), f)));
+    const label = vs === "target" ? fmt("seriesTarget", { name }) : this.earlierText("seriesPrevYear", "seriesYearsEarlier", { name });
+    return [{ name: label, role: "vrt", kind, dash: kind === "line", values }];
   }
 
   private flowHead(p: Period, firstCol: string, valueCol: string): string {
@@ -649,11 +668,13 @@ export class OverviewScreen {
     const cmp =
       vs === "none"
         ? ""
-        : html`<th colspan="2" title="${t("comparison")}">${t(vs === "target" ? "vsTargetGroup" : "vsPrevYearGroup")}</th>`;
+        : html`<th colspan="2" title="${t("comparison")}">
+            ${vs === "target" ? t("vsTargetGroup") : fmt("vsPeriodGroup", { period: periodLabel(shiftPeriod(p, -this.back())) })}
+          </th>`;
     const cmpCols =
       vs === "none"
         ? ""
-        : html`<th class="num">${t(vs === "target" ? "targetCol" : "prevYearCol")}</th>
+        : html`<th class="num">${vs === "target" ? t("targetCol") : this.earlierText("prevYearCol", "yearsEarlierCol")}</th>
             <th class="num">${t("change")}</th>`;
     return html`<thead>
       <tr class="grp">
@@ -714,7 +735,8 @@ export class OverviewScreen {
     };
     const sp = saastoPct(m, p);
     const vs = this.vs();
-    const spB = vs === "none" ? null : vs === "target" ? saastoPct(this.state.targetModel()!, p) : saastoPct(m, shiftPeriod(p, -12));
+    const spB =
+      vs === "none" ? null : vs === "target" ? saastoPct(this.state.targetModel()!, p) : saastoPct(m, shiftPeriod(p, -this.back()));
     const spCells =
       vs === "none"
         ? ""
@@ -742,7 +764,11 @@ export class OverviewScreen {
 
   private flowTable(m: Model, p: Period, kind: FlowKind): string {
     const spec = FLOWS[kind];
-    const nodes = flowTree(m, kind, p).filter((n) => !n.inactive);
+    // a line with nothing in the period still shows when the comparison is the year before and it has rows there:
+    // the comparison column then adds up to its total, and a source whose name changed is seen under both names
+    const prevYear = this.vs() === "prevYear";
+    const shown = (n: FlowNode) => !n.inactive || (prevYear && !n.inactiveLastYear);
+    const nodes = flowTree(m, kind, p, this.back()).filter(shown);
     const total = spec.measure(m, p);
     const goodUp = kind !== "menot";
     const rows: string[] = [];
@@ -750,7 +776,7 @@ export class OverviewScreen {
     const walk = (list: FlowNode[], depth: number, path: string) => {
       for (const n of list) {
         const key = `${kind}${path}/${n.label}`;
-        const kids = n.children.filter((c) => !c.inactive);
+        const kids = n.children.filter(shown);
         const open = this.open.has(key);
         const exp = kids.length
           ? html`<button
@@ -805,8 +831,6 @@ export class OverviewScreen {
   // ---- TARKEMPI ANALYYSI: Varallisuus
 
   private wealthPanel(m: Model, p: Period): string {
-    const snap = snapshotMonth(m, p) ?? p.to;
-    const before = this.vs() === "none" ? null : addMonths(snap, -12);
     // a balance is a level, not a sum: a quarter or a year shows the balance at its last month with data
     const grain = this.grainFor(p);
     const bs = buckets(p, grain);
@@ -816,12 +840,20 @@ export class OverviewScreen {
           .reverse()
           .find((mo) => m.hasData(mo)) ?? b.period.to,
     );
+    // a picked column moves the table to that column's month, as in Tulot & menot
+    if (this.focus && !bs.some((b) => b.period.from === this.focus!.from && b.period.to === this.focus!.to)) this.focus = null;
+    const picked = this.focus ? bs.findIndex((b) => b.period.from === this.focus!.from && b.period.to === this.focus!.to) : null;
+    const snap = picked === null ? (snapshotMonth(m, p) ?? p.to) : months[picked]!;
+    const before = this.vs() === "none" ? null : addMonths(snap, -this.back());
+    this.tableLead = this.focus
+      ? html`<button type="button" class="pill accent chip" data-focusclear title="${t("focusClear")}">
+          ${fmt("focusChip", { p: mmyyyy(snap) })} ${raw(icon("x"))}
+        </button>`
+      : html`<span class="muted small focus-hint">${t(this.wealthTab === "all" ? "focusHintColumn" : "focusHint")}</span>`;
     const has = months.map((mo) => m.hasData(mo));
     const pills = (["all", "varat", "velat"] as WealthTab[])
       .map((x) => tabButton({ data: "wealthtab", id: x, selected: this.wealthTab === x, label: t(x === "all" ? "summaryTitle" : x) }))
       .join("");
-    const at = (mo: string, f: RowFilter) =>
-      JSON.stringify({ filter: { classes: ["varat", "velat"], ...f }, period: { from: mo, to: mo } });
     const base = {
       // a quarter or a year names the month its balance is from
       categories: bs.map((b, i) => (grain === "month" ? b.label : `${b.label} (${mmyyyy(months[i]!)})`)),
@@ -830,15 +862,23 @@ export class OverviewScreen {
       format: (v: number) => eur(v),
     };
     const val = (f: RowFilter) => months.map((mo, i) => (has[i] ? balance(m, mo, f) : null));
-    /** The same balance a year earlier, when a comparison is chosen (balances have no targets). */
+    /** The same balance a year (or as many years as `back` says) earlier, when a comparison is chosen (balances have no targets). */
     const ago = (fn: (mo: string) => number) =>
       months.map((mo) => {
-        const b = addMonths(mo, -12);
+        const b = addMonths(mo, -this.back());
         return m.hasData(b) ? fn(b) : null;
       });
     // varat split into investments and the rest, stacked
     const inv = val({ class: "varat", categories: INVESTMENT_CATEGORIES });
     const other = val({ class: "varat" }).map((v, i) => (v === null ? null : v - (inv[i] ?? 0)));
+    // a line picked in the table belongs to its tab
+    if (this.balPick && this.balPick.cls !== this.wealthTab) this.balPick = null;
+    const bp = this.balPick;
+    const balChip = bp
+      ? html`<button type="button" class="pill accent chip row-chip" data-rowclear title="${t("rowPickClear")}">
+          ${fmt("rowPickChip", { name: bp.label })} ${raw(icon("x"))}
+        </button>`
+      : "";
     let chart: string;
     if (this.wealthTab === "all") {
       chart = renderChart({
@@ -858,7 +898,7 @@ export class OverviewScreen {
           ...(before
             ? [
                 {
-                  name: fmt("seriesYearAgo", { name: t("nettovarallisuus") }),
+                  name: this.earlierText("seriesYearAgo", "seriesYearsEarlier", { name: t("nettovarallisuus") }),
                   role: "vrt" as const,
                   kind: "line" as const,
                   dash: true,
@@ -867,22 +907,15 @@ export class OverviewScreen {
               ]
             : []),
         ],
-        drill: (i, s) =>
-          has[i] && s.kind === "bar"
-            ? at(
-                months[i]!,
-                s.role === "menot"
-                  ? { class: "velat" }
-                  : s.role === "sij"
-                    ? { class: "varat", categories: INVESTMENT_CATEGORIES }
-                    : { class: "varat" },
-              )
-            : null,
+        pick: { selected: picked },
       });
     } else {
       const cls = this.wealthTab;
-      const series: Series[] =
-        cls === "varat"
+      // the whole class, or only the line picked in the table
+      const one = bp ? { class: cls, ...bp.filter } : { class: cls };
+      const series: Series[] = bp
+        ? [{ name: bp.label, role: cls === "varat" ? "inv" : "menot", kind: "bar", values: val(one) }]
+        : cls === "varat"
           ? [
               { name: t("sijoitukset"), role: "sij", kind: "bar", stack: "varat", values: inv },
               { name: t("muutVarat"), role: "inv", kind: "bar", stack: "varat", values: other },
@@ -890,21 +923,22 @@ export class OverviewScreen {
           : [{ name: t(cls), role: "menot", kind: "bar", values: val({ class: cls }) }];
       if (before)
         series.push({
-          name: fmt("seriesYearAgo", { name: t(cls) }),
+          name: this.earlierText("seriesYearAgo", "seriesYearsEarlier", { name: bp ? bp.label : t(cls) }),
           role: "vrt",
           kind: "bar",
-          values: ago((mo) => balance(m, mo, { class: cls })),
+          values: ago((mo) => balance(m, mo, one)),
         });
       chart = renderChart({
         ...base,
-        title: fmt(grain === "month" ? "chartBalanceOne" : "chartBalanceOneEnd", { name: t(cls) }),
+        title: fmt(grain === "month" ? "chartBalanceOne" : "chartBalanceOneEnd", { name: bp ? `${t(cls)}: ${bp.label}` : t(cls) }),
         stackTotals: { varat: t("varatTotal") },
         series,
-        drill: (i, s) => (has[i] && s.role !== "vrt" ? at(months[i]!, { class: cls }) : null),
+        pick: { selected: picked },
       });
     }
     return html`<div class="card-bar">
         <div class="tabs pills" role="tablist">${raw(pills)}</div>
+        ${raw(balChip)}
         <span class="grow"></span><span class="small muted">${t(grain === "month" ? "balanceAtMonthEnd" : "balanceAtPeriodEnd")}</span>
         ${raw(this.grainSwitch(grain))}
       </div>
@@ -912,12 +946,14 @@ export class OverviewScreen {
       <div class="table-wrap analysis-table">${raw(this.balanceTable(m, snap, before))}</div>`;
   }
 
+  private balLines = new Map<string, { label: string; filter: RowFilter }>();
+
   private balanceTable(m: Model, snap: string, before: string | null): string {
     const head = html`<thead>
       <tr class="grp">
-        <th></th>
+        <th class="lead">${raw(this.tableLead)}</th>
         <th colspan="2">${fmt("atEndOf", { m: mmyyyy(snap) })}</th>
-        ${raw(before ? html`<th colspan="3">${t("vsYearEarlier")}</th>` : "")}
+        ${raw(before ? html`<th colspan="3">${t("comparison")}</th>` : "")}
       </tr>
       <tr>
         <th>${t("colCategory")}</th>
@@ -933,15 +969,40 @@ export class OverviewScreen {
       </tr>
     </thead>`;
     const drill = (mo: string, f: RowFilter) => ({ filter: { classes: ["varat", "velat"], ...f }, period: { from: mo, to: mo } });
-    const line = (label: string, f: RowFilter, share: number | null, cls = "", exp = "", sumFn?: (mo: string) => number) => {
+    this.balLines.clear();
+    const line = (
+      label: string,
+      f: RowFilter,
+      share: number | null,
+      cls = "",
+      exp = "",
+      sumFn?: (mo: string) => number,
+      pick?: { key: string; label: string },
+    ) => {
       const now = sumFn ? sumFn(snap) : balance(m, snap, f);
       const b = before === null ? null : sumFn ? sumFn(before) : balance(m, before, f);
       // debts are stored negative: their change comes from debtChange, as on the Dashboard card
       const debt = f.class === "velat" && b !== null ? debtChange(now, b) : null;
       const ch = b === null ? null : debt ? debt.change : now - b;
       const good = ch === null ? "" : (debt ? debt.good : ch >= 0) ? "up" : "down";
-      return html`<tr class="${cls}">
-        <td>${raw(exp || '<span class="exp-ph"></span>')}<span>${label}</span></td>
+      const on = pick !== undefined && this.balPick?.key === pick.key;
+      if (pick) {
+        const { class: _c, ...own } = f;
+        this.balLines.set(pick.key, { label: pick.label, filter: own });
+      }
+      const name = pick
+        ? html`<button
+            type="button"
+            class="row-pick"
+            data-rowpick="${pick.key}"
+            aria-pressed="${String(on)}"
+            title="${t(on ? "rowPickClear" : "rowPickTitle")}"
+          >
+            ${label}
+          </button>`
+        : html`<span>${label}</span>`;
+      return html`<tr class="${cls} ${on ? "picked" : ""}">
+        <td>${raw(exp || '<span class="exp-ph"></span>')}${raw(name)}</td>
         <td class="num">${raw(num(eur(now), sumFn ? null : drill(snap, f)))}</td>
         <td class="num">${pct(share)}</td>
         ${raw(
@@ -954,7 +1015,7 @@ export class OverviewScreen {
       </tr>`;
     };
     if (this.wealthTab === "all") {
-      return html`<table class="detail wide">
+      return html`<table class="detail wide picks">
         ${raw(head)}
         <tbody>
           ${raw(line(t("varat"), { class: "varat" }, null))}${raw(line(t("velat"), { class: "velat" }, null))}
@@ -994,7 +1055,10 @@ export class OverviewScreen {
             </button>`
           : "";
       const v = balance(m, snap, { class: cls, category: c });
-      body.push(line(c || t("unnamed"), { class: cls, category: c }, total === 0 ? null : v / total, "", exp));
+      const cName = c || t("unnamed");
+      body.push(
+        line(cName, { class: cls, category: c }, total === 0 ? null : v / total, "", exp, undefined, { key: `pick/${key}`, label: cName }),
+      );
       if (open)
         for (const s of [...subs].sort())
           body.push(
@@ -1003,11 +1067,14 @@ export class OverviewScreen {
               { class: cls, category: c, subCategory: s },
               total === 0 ? null : balance(m, snap, { class: cls, category: c, subCategory: s }) / total,
               "sub",
+              "",
+              undefined,
+              { key: `pick/${key}/${s}`, label: `${cName} › ${s}` },
             ),
           );
     }
     body.push(line(fmt("totalOf", { name: t(cls) }), { class: cls }, total === 0 ? null : 1, "total"));
-    return html`<table class="detail wide">
+    return html`<table class="detail wide picks">
       ${raw(head)}
       <tbody>
         ${raw(body.join(""))}
@@ -1226,16 +1293,26 @@ export class OverviewScreen {
     if (b.dataset.rowclear !== undefined || b.dataset.rowpick !== undefined) {
       // the name of a table line: the chart shows that line alone; the same name, or the chip, shows all again
       const key = b.dataset.rowpick;
-      const line = key === undefined ? undefined : this.rowLines.get(key);
-      this.rowPick =
-        line && key !== undefined && this.rowPick?.key !== key && this.flowTab !== "all"
-          ? { kind: this.flowTab, key, label: line.label, filter: line.filter }
-          : null;
+      if (this.main === "wealth") {
+        const line = key === undefined ? undefined : this.balLines.get(key);
+        this.balPick =
+          line && key !== undefined && this.balPick?.key !== key && this.wealthTab !== "all"
+            ? { cls: this.wealthTab, key, label: line.label, filter: line.filter }
+            : null;
+      } else {
+        const line = key === undefined ? undefined : this.rowLines.get(key);
+        this.rowPick =
+          line && key !== undefined && this.rowPick?.key !== key && this.flowTab !== "all"
+            ? { kind: this.flowTab, key, label: line.label, filter: line.filter }
+            : null;
+      }
       this.render();
       // the page was drawn again: the focus goes back to the name, or to the tab strip when the chip is gone
       const back =
         key === undefined ? null : [...this.root.querySelectorAll<HTMLElement>("[data-rowpick]")].find((x) => x.dataset.rowpick === key);
-      (back ?? this.root.querySelector<HTMLElement>('[data-flowtab][aria-selected="true"]'))?.focus();
+      (
+        back ?? this.root.querySelector<HTMLElement>('[data-flowtab][aria-selected="true"], [data-wealthtab][aria-selected="true"]')
+      )?.focus();
       return;
     }
     if (b.dataset.focusclear !== undefined) {

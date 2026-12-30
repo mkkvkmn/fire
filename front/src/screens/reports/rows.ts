@@ -10,12 +10,17 @@ import { isLocked } from "../../engine/lock";
 import { fixOf } from "../../engine/fix";
 import type { Fix, LedgerRow } from "../../engine/types";
 import {
+  bulkFix,
+  canFixAmount,
   compiledRules,
   deleteTransaction,
   fixFromValues,
+  fixOnWaiting,
+  isWaiting,
   nextFixId,
   originalValues,
   setTransactionFix,
+  type BulkResult,
   type FixValues,
 } from "../../project/service";
 import { bindCombos, combo, type ComboOption } from "../../ui/combo";
@@ -33,10 +38,48 @@ import { icon } from "../../ui/icons";
 import { PeriodPicker } from "../../ui/periodPicker";
 import { refocusShowMore, showMoreFoot } from "../../ui/showMore";
 import { keepTableRoles } from "../../ui/tableRoles";
-import { fmt, t } from "../../ui/texts";
+import { fmt, t, type TextKey } from "../../ui/texts";
 import { bindFilterBar, reportBar } from "./common";
 
 const PAGE = 200;
+
+type SortKey = "date" | "description" | "account" | "class" | "owner" | "amount";
+
+/** The columns a click on the heading sorts by, in table order. */
+const SORTS: [SortKey, "colDate" | "colDescription" | "colAccount" | "colClassification" | "colOwner" | "colAmount"][] = [
+  ["date", "colDate"],
+  ["description", "colDescription"],
+  ["account", "colAccount"],
+  ["class", "colClassification"],
+  ["owner", "colOwner"],
+  ["amount", "colAmount"],
+];
+
+/** What a sort puts first, in words, for the list of sorts on a phone. */
+function sortDirection(key: SortKey, desc: boolean): TextKey {
+  if (key === "date") return desc ? "sortNewest" : "sortOldest";
+  if (key === "amount") return desc ? "sortLargest" : "sortSmallest";
+  return desc ? "sortZA" : "sortAZ";
+}
+
+function compareRows(key: SortKey): (a: LedgerRow, b: LedgerRow) => number {
+  const text = (f: (r: LedgerRow) => string) => (a: LedgerRow, b: LedgerRow) =>
+    f(a).localeCompare(f(b), undefined, { sensitivity: "base" });
+  switch (key) {
+    case "date":
+      return (a, b) => a.date.localeCompare(b.date);
+    case "amount":
+      return (a, b) => a.amount - b.amount;
+    case "description":
+      return text((r) => r.description);
+    case "account":
+      return text((r) => r.account);
+    case "owner":
+      return text((r) => r.owner);
+    case "class":
+      return text((r) => `${r.class}\u0001${r.category}\u0001${r.subCategory}`);
+  }
+}
 
 export class RowsScreen {
   private local: RowFilter = {};
@@ -45,6 +88,15 @@ export class RowsScreen {
   private openRow: string | null = null;
   /** The row whose fix editor is open. */
   private fixRow: string | null = null;
+  /** The column the rows are sorted by: the newest first until a heading is clicked. */
+  private sort: { key: SortKey; desc: boolean } = { key: "date", desc: true };
+  /** Row ids ticked for a bulk edit. Only the rows that are shown count. */
+  private selected = new Set<string>();
+  private bulkOpen = false;
+  /** Show only the rows that a correction changed. */
+  private onlyFixed = false;
+  /** The last bulk edit, when it left something as it was: shown over the table until closed. */
+  private bulkLeft: BulkResult | null = null;
   private sourceText: { revision: number; map: Map<string, string> } | null = null;
   private readonly picker: PeriodPicker;
 
@@ -68,6 +120,22 @@ export class RowsScreen {
     bindFilterBar(root, state);
     root.addEventListener("change", (e) => {
       const el = e.target as HTMLSelectElement;
+      const pick = (el as unknown as HTMLInputElement).dataset.pick;
+      if (pick !== undefined) return this.onPick(pick, (el as unknown as HTMLInputElement).checked);
+      if (el.dataset.rowfixed !== undefined) {
+        this.onlyFixed = el.value === "1";
+        this.limit = PAGE;
+        this.render();
+        return;
+      }
+      if (el.dataset.rowsorts !== undefined) {
+        const [key, dir] = el.value.split(" ");
+        this.sort = { key: key as SortKey, desc: dir === "desc" };
+        this.limit = PAGE;
+        this.render();
+        this.root.querySelector<HTMLSelectElement>("select[data-rowsorts]")?.focus();
+        return;
+      }
       const k = el.dataset.rowf;
       if (!k) return;
       (this.local as Record<string, string | undefined>)[k] = el.value === "" ? undefined : el.value;
@@ -98,12 +166,19 @@ export class RowsScreen {
   private fixChoices(name: string, el: HTMLElement): ComboOption[] {
     const p = this.session.state.project;
     if (!p) return [];
-    const form = el.closest<HTMLElement>(".fix-editor");
+    const form = el.closest<HTMLElement>(".fix-editor, .bulk-form");
     const val = (k: string) => form?.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-fixv="${k}"]`)?.value ?? "";
     const list = listOrMigration(p, RESERVED_PATHS);
     return name === "category"
       ? categoryOptions(list, "category", val("class"))
       : categoryOptions(list, "subCategory", val("class"), val("category"));
+  }
+
+  /** A row's fixes by its transaction: its ruleId cannot tell a fix id from a rule id. */
+  private fixesByTx(): Map<string, Fix[]> {
+    const out = new Map<string, Fix[]>();
+    for (const f of this.session.state.project?.getFixes() ?? []) out.set(f.txId, [...(out.get(f.txId) ?? []), f]);
+    return out;
   }
 
   /** Every source column of each transaction as one lower-case string, for search. */
@@ -135,8 +210,10 @@ export class RowsScreen {
     const filter: RowFilter = { ...this.local, ...(drill?.filter ?? {}) };
     const q = this.query.trim().toLowerCase();
     const src = q ? this.sources() : null;
+    const fixesByTx = this.onlyFixed ? this.fixesByTx() : null;
     const rows = pool
       .filter((r) => months.has(r.month) && matches(r, filter))
+      .filter((r) => !fixesByTx || fixOf(r, fixesByTx.get(r.txId) ?? []) !== undefined)
       .filter((r) => {
         if (!q) return true;
         const own = [
@@ -156,7 +233,11 @@ export class RowsScreen {
           .toLowerCase();
         return own.includes(q) || (src?.get(r.txId) ?? "").includes(q);
       })
-      .sort((a, b) => b.date.localeCompare(a.date) || a.rowId.localeCompare(b.rowId));
+      .sort((a, b) => {
+        const c = compareRows(this.sort.key)(a, b);
+        // rows that tie stay newest first
+        return (this.sort.desc ? -c : c) || b.date.localeCompare(a.date) || a.rowId.localeCompare(b.rowId);
+      });
     return { rows, period: p, filter };
   }
 
@@ -198,6 +279,15 @@ export class RowsScreen {
         )}
       </select>`;
     };
+    const account = filter.account ?? "";
+    const accounts = [...new Set(inPeriod.filter((r) => matches(r, { ...filter, account: undefined })).map((r) => r.account))]
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    if (account && !accounts.includes(account)) accounts.unshift(account);
+    const accountSelect = html`<select data-rowf="account" aria-label="${t("allAccounts")}">
+      <option value="">${t("allAccounts")}</option>
+      ${raw(accounts.map((v) => html`<option value="${v}" ${raw(v === account ? "selected" : "")}>${v}</option>`).join(""))}
+    </select>`;
     const middle = html`<label class="search"
         >${raw(icon("search"))}<input
           type="search"
@@ -206,7 +296,11 @@ export class RowsScreen {
           placeholder="${t("searchRowsPlaceholder")}"
           aria-label="${t("searchRowsPlaceholder")}"
       /></label>
-      ${raw(select("class", t("allClasses")))}${raw(select("category", t("allCategories")))}${raw(select("subCategory", t("allSubCategories")))}
+      ${raw(accountSelect)}${raw(select("class", t("allClasses")))}${raw(select("category", t("allCategories")))}${raw(select("subCategory", t("allSubCategories")))}
+      <select data-rowfixed aria-label="${t("fixedFilterAll")}">
+        <option value="">${t("fixedFilterAll")}</option>
+        <option value="1" ${raw(this.onlyFixed ? "selected" : "")}>${t("fixedFilterOnly")}</option>
+      </select>
       <button
         type="button"
         class="ghost icon-only"
@@ -228,16 +322,77 @@ export class RowsScreen {
     if (filter.subCategory) chips.push(chip(`${t("fieldSubCategory")}: ${filter.subCategory}`, "subCategory"));
     if (filter.classes) chips.push(chip(filter.classes.join(" + "), "drill"));
     if (filter.categories) chips.push(chip(filter.categories.join(" + "), "drill"));
+    if (filter.account) chips.push(chip(`${t("colAccount")}: ${filter.account}`, "account"));
     if (filter.description) chips.push(chip(filter.description, "drill"));
+    if (this.onlyFixed) chips.push(chip(t("fixedFilterOnly"), "fixed"));
     if (this.query.trim()) chips.push(chip(`${t("searchChip")}: ${this.query.trim()}`, "query"));
     // a click-through's dates are in the period picker: one place for the period, no chip for it
     if (drill?.target !== undefined) chips.push(chip(`${t("goalChip")}: ${drill.target}`, "drill"));
     if (drill?.rule !== undefined) chips.push(chip(`${t("ruleChip")}: ${drill.rule}`, "drill"));
     const lockedThrough = this.session.state.project?.getSettings().lockedThrough ?? "";
     const fixList = this.session.state.project?.getFixes() ?? [];
-    // a row's fix by its transaction: its ruleId cannot tell a fix id from a rule id
-    const fixesByTx = new Map<string, Fix[]>();
-    for (const f of fixList) fixesByTx.set(f.txId, [...(fixesByTx.get(f.txId) ?? []), f]);
+    const fixesByTx = this.fixesByTx();
+
+    // a tick counts only while its row is shown: a filter that hides a row also drops it from the edit
+    const shownIds = new Set(rows.map((r) => r.rowId));
+    for (const id of this.selected) if (!shownIds.has(id)) this.selected.delete(id);
+    const pickable = rows.filter((r) => r.rowType === "Actual");
+    const picked = this.selected.size;
+    if (picked === 0) this.bulkOpen = false;
+    const allPicked = pickable.length > 0 && picked === pickable.length;
+    const th = SORTS.map(([key, label]) => {
+      const on = this.sort.key === key;
+      // the name is on the cell too: on a phone its button is hidden, and screen readers still name the column
+      return html`<th
+        class="${key === "amount" ? "num" : ""}"
+        aria-label="${t(label)}"
+        aria-sort="${on ? (this.sort.desc ? "descending" : "ascending") : "none"}"
+      >
+        <button type="button" class="th-sort ${on ? "on" : ""}" data-rowsort="${key}" title="${t("sortBy")}">
+          ${t(label)}<span aria-hidden="true">${on ? (this.sort.desc ? "\u25be" : "\u25b4") : ""}</span>
+        </button>
+      </th>`;
+    }).join("");
+    const pickAll = html`<input
+      type="checkbox"
+      data-pick=""
+      aria-label="${t("bulkPickAll")}"
+      title="${t("bulkPickAll")}"
+      ${allPicked ? "checked" : ""}
+      ${pickable.length ? "" : "disabled"}
+    />`;
+    // a phone shows no table heading: its two controls are here instead
+    const rowsTools = html`<div class="rows-tools">
+      <label>${raw(pickAll)}${t("pickAll")}</label>
+      <select data-rowsorts aria-label="${t("sortOrder")}">
+        ${raw(
+          SORTS.flatMap(([key, label]) =>
+            (key === "date" || key === "amount" ? [true, false] : [false, true]).map((desc) => ({ key, label, desc })),
+          )
+            .map(
+              ({ key, label, desc }) =>
+                html`<option
+                  value="${key} ${desc ? "desc" : "asc"}"
+                  ${raw(this.sort.key === key && this.sort.desc === desc ? "selected" : "")}
+                >
+                  ${t(label)}: ${t(sortDirection(key, desc))}
+                </option>`,
+            )
+            .join(""),
+        )}
+      </select>
+    </div>`;
+    const bulkBar = picked
+      ? html`<div class="bulk-bar">
+            <b>${fmt(picked === 1 ? "bulkPickedOne" : "bulkPicked", { n: formatCount(picked) })}</b>
+            <span class="grow"></span>
+            <button type="button" class="sm ghost" data-rowact="pickNone">${t("bulkClear")}</button>
+            <button type="button" class="sm ${this.bulkOpen ? "on" : ""}" data-rowact="bulkEdit" aria-expanded="${String(this.bulkOpen)}">
+              ${raw(icon("pencil"))}${t("bulkEdit")}
+            </button>
+          </div>
+          ${raw(this.bulkOpen ? this.bulkForm(picked) : "")}`
+      : "";
 
     const body = rows
       .slice(0, this.limit)
@@ -264,41 +419,36 @@ export class RowsScreen {
         const open = this.openRow === r.rowId;
         const detail = open
           ? html`<tr class="row-detail">
-              <td colspan="7">
-                <div class="grid g-2">
-                  <div>
-                    <h3>${r.description} · ${formatMoney(r.amount)}</h3>
-                    <p class="small muted">
-                      ${formatDate(r.date)} · ${r.account} · ${t("sourceFileLabel")} <span class="mono">${r.sourceFile}</span>
-                    </p>
-                    <p class="small">
-                      ${raw(
-                        fixed
-                          ? fmt("rowDecidedFix", { id: html`<a href="#/settings/fixes">${r.ruleId}</a>` })
-                          : r.ruleId
-                            ? fmt("rowDecidedRule", {
-                                id: html`<a href="#/settings/rules/${encodeURIComponent(r.ruleId)}" title="${t("openRule")}"
-                                  >${r.ruleId}</a
-                                >`,
-                              })
-                            : t("rowDecidedNone"),
-                      )}
-                    </p>
-                  </div>
-                  <div class="note">
-                    ${raw(icon(isLocked(r.month, lockedThrough) ? "lock" : "unlock"))}
-                    <div>
-                      <b>${isLocked(r.month, lockedThrough) ? t("monthLockedTitle") : t("monthOpenTitle")}</b>
-                      <div class="small muted">${isLocked(r.month, lockedThrough) ? t("monthLockedBody") : t("monthOpenBody")}</div>
-                    </div>
-                  </div>
-                </div>
+              <td colspan="8" class="small muted">
+                ${t("sourceFileLabel")} <span class="mono">${r.sourceFile}</span>${raw(
+                  fixed
+                    ? html` · <a href="#/settings/fixes">${t("fixPill")} ${r.ruleId}</a>`
+                    : r.ruleId
+                      ? html` ·
+                          <a href="#/settings/rules/${encodeURIComponent(r.ruleId)}" title="${t("openRule")}"
+                            >${fmt("ruleShortN", { id: r.ruleId })}</a
+                          >`
+                      : "",
+                )}
+                · ${isLocked(r.month, lockedThrough) ? t("monthLockedShort") : t("monthOpenShort")}
               </td>
             </tr>`
           : "";
         const editor = this.fixRow === r.rowId ? this.fixEditor(r, fixList, lockedThrough) : "";
         return (
           html`<tr class="${r.rowType === "Target" ? "target-row" : ""} ${open ? "open" : ""}" data-open="${r.rowId}">
+            <td class="r-pick">
+              ${raw(
+                r.rowType === "Actual"
+                  ? html`<input
+                      type="checkbox"
+                      data-pick="${r.rowId}"
+                      aria-label="${t("bulkPickRow")}"
+                      ${this.selected.has(r.rowId) ? "checked" : ""}
+                    />`
+                  : "",
+              )}
+            </td>
             <td class="num r-date">${formatDate(r.date)}</td>
             <td class="r-desc">${r.description}${raw(r.info ? html`<div class="small muted">${r.info}</div>` : "")}</td>
             <td class="r-account" title="${r.account}">${r.account}</td>
@@ -330,17 +480,15 @@ export class RowsScreen {
           >${raw(fmt("rowsCountTotal", { n: formatCount(rows.length), sum: html`<b class="num">${formatMoney(total)}</b>` }))}</span
         >
       </div>
+      ${raw(this.bulkLeftNote())}
       <section class="card flush">
+        ${raw(rowsTools)}${raw(bulkBar)}
         <div class="table-wrap">
           <table class="rows-table">
             <thead>
               <tr>
-                <th>${t("colDate")}</th>
-                <th>${t("colDescription")}</th>
-                <th>${t("colAccount")}</th>
-                <th>${t("colClassification")}</th>
-                <th>${t("colOwner")}</th>
-                <th class="num">${t("colAmount")}</th>
+                <th class="r-pick">${raw(pickAll)}</th>
+                ${raw(th)}
                 <th></th>
               </tr>
             </thead>
@@ -348,7 +496,7 @@ export class RowsScreen {
               ${raw(
                 body ||
                   html`<tr>
-                    <td colspan="7" class="muted">${t("noRowsFound")}</td>
+                    <td colspan="8" class="muted">${t("noRowsFound")}</td>
                   </tr>`,
               )}
             </tbody>
@@ -357,7 +505,94 @@ export class RowsScreen {
         ${raw(showMoreFoot(Math.min(this.limit, rows.length), rows.length, "showingRows", ["rowact", "more"]))}
       </section>`;
     this.picker.mount(this.root.querySelector<HTMLElement>("[data-period]"));
+    for (const all of this.root.querySelectorAll<HTMLInputElement>('[data-pick=""]')) all.indeterminate = picked > 0 && !allPicked;
     keepTableRoles(this.root);
+  }
+
+  /** After a bulk edit that could not reach every row: how many stayed, why, and where to open the months. */
+  private bulkLeftNote(): string {
+    const left = this.bulkLeft;
+    if (!left) return "";
+    return html`<div class="note small bulk-left" role="status">
+      ${raw(icon(left.locked ? "lock" : "info"))}
+      <div>
+        ${fmt(left.changed === 1 ? "bulkDoneOne" : "bulkDone", { n: formatCount(left.changed) })}
+        ${raw(
+          left.locked ? html`${fmt("bulkLeftLocked", { n: formatCount(left.locked) })} <a href="#/project">${t("bulkOpenMonths")}</a>` : "",
+        )}
+        ${left.other ? fmt("bulkLeftOther", { n: formatCount(left.other) }) : ""}
+        ${left.keptSubCategories.length ? fmt("bulkKeptSub", { names: left.keptSubCategories.join(", ") }) : ""}
+      </div>
+      <button type="button" class="sm ghost icon-only" data-rowact="bulkLeftClose" title="${t("close")}" aria-label="${t("close")}">
+        ${raw(icon("x"))}
+      </button>
+    </div>`;
+  }
+
+  /** A tick on a row, or on the heading: every shown row that can be corrected, or none. */
+  private onPick(rowId: string, on: boolean): void {
+    if (rowId === "") {
+      this.selected = new Set(on ? (this.shown()?.rows ?? []).filter((r) => r.rowType === "Actual").map((r) => r.rowId) : []);
+    } else if (on) this.selected.add(rowId);
+    else this.selected.delete(rowId);
+    this.render();
+  }
+
+  /** The form over the table that sets the same values on every ticked row. An empty field changes nothing. */
+  private bulkForm(n: number): string {
+    const field = (label: string, input: string) => html`<label class="field">${label}${raw(input)}</label>`;
+    return html`<div class="bulk-form fix-form">
+      <div class="fix-fields">
+        ${raw(field(t("colDescription"), html`<input data-fixv="description" placeholder="${t("bulkKeep")}" />`))}
+        ${raw(
+          field(
+            t("fieldClass"),
+            html`<select data-fixv="class">
+              <option value="">${t("bulkKeep")}</option>
+              ${raw(CLASSES.map((c) => html`<option value="${c}">${t(CLASS_LABEL[c]!)}</option>`).join(""))}
+            </select>`,
+          ),
+        )}
+        ${raw(field(t("fieldCategory"), combo("category", "", { label: "category", attrs: html`data-fixv="category"` })))}
+        ${raw(field(t("fieldSubCategory"), combo("subCategory", "", { label: "subCategory", attrs: html`data-fixv="subCategory"` })))}
+      </div>
+      <div class="actions">
+        <span class="small muted">${t("bulkHint")}</span><span class="grow"></span>
+        <button type="button" class="sm ghost" data-rowact="bulkEdit">${t("cancel")}</button>
+        <button type="button" class="sm primary" data-rowact="bulkSave">
+          ${fmt(n === 1 ? "bulkSaveOne" : "bulkSave", { n: formatCount(n) })}
+        </button>
+      </div>
+    </div>`;
+  }
+
+  private saveBulk(): void {
+    const p = this.session.state.project;
+    const box = this.root.querySelector<HTMLElement>(".bulk-form");
+    const res = this.shown();
+    if (!p || !box || !res) return;
+    const val = (k: string) => (box.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-fixv="${k}"]`)?.value ?? "").trim();
+    const cls = val("class");
+    if (!val("description") && !cls) {
+      this.session.showError(t("bulkNothing"));
+      return;
+    }
+    if (cls && !val("category")) {
+      this.session.showError(t("bulkNeedsCategory"));
+      return;
+    }
+    const txIds = [...new Set(res.rows.filter((r) => this.selected.has(r.rowId)).map((r) => r.txId))];
+    let out: BulkResult = { changed: 0, locked: 0, other: 0, keptSubCategories: [] };
+    this.session.change((proj) => {
+      out = bulkFix(proj, txIds, {
+        description: val("description") || undefined,
+        ...(cls ? { class: cls, category: val("category"), subCategory: val("subCategory") } : {}),
+      });
+    });
+    this.selected.clear();
+    this.bulkOpen = false;
+    this.bulkLeft = out.locked || out.other || out.keptSubCategories.length ? out : null;
+    this.render();
   }
 
   /** Ends a click-through, keeping the period the picker shows, so the dates do not jump. */
@@ -375,6 +610,7 @@ export class RowsScreen {
       const k = chipBtn.dataset.chip!;
       const drill = this.state.drill;
       if (k === "query") this.query = "";
+      else if (k === "fixed") this.onlyFixed = false;
       else if (k === "drill") return this.endDrill();
       else {
         (this.local as Record<string, string | undefined>)[k] = undefined;
@@ -389,10 +625,22 @@ export class RowsScreen {
       this.render();
       return;
     }
+    const sortBtn = el.closest<HTMLButtonElement>("button[data-rowsort]");
+    if (sortBtn) {
+      const key = sortBtn.dataset.rowsort as SortKey;
+      // the same heading again turns the order; a new one starts with the largest or newest for numbers and dates, A first for texts
+      this.sort = this.sort.key === key ? { key, desc: !this.sort.desc } : { key, desc: key === "date" || key === "amount" };
+      this.limit = PAGE;
+      this.render();
+      this.root.querySelector<HTMLButtonElement>(`button[data-rowsort="${key}"]`)?.focus();
+      return;
+    }
     const b = el.closest<HTMLButtonElement>("button[data-rowact]");
     if (!b) {
       const tr = el.closest<HTMLTableRowElement>("tr[data-open]");
-      if (tr && !el.closest("button, a, input, select")) {
+      // a drag that marks text ends in a click too: it must not open or close the row, or the marked text is lost
+      const marking = (window.getSelection()?.toString() ?? "") !== "";
+      if (tr && !marking && !el.closest("button, a, input, select")) {
         this.openRow = this.openRow === tr.dataset.open ? null : (tr.dataset.open ?? null);
         this.render();
       }
@@ -402,6 +650,7 @@ export class RowsScreen {
       case "clear":
         this.local = {};
         this.query = "";
+        this.onlyFixed = false;
         this.endDrill();
         break;
       case "more": {
@@ -421,6 +670,22 @@ export class RowsScreen {
         this.render();
         this.root.querySelector<HTMLInputElement>(".fix-editor input, .fix-editor select")?.focus();
         break;
+      case "bulkLeftClose":
+        this.bulkLeft = null;
+        this.render();
+        break;
+      case "pickNone":
+        this.selected.clear();
+        this.render();
+        break;
+      case "bulkEdit":
+        this.bulkOpen = !this.bulkOpen;
+        this.render();
+        this.root.querySelector<HTMLInputElement>(".bulk-form input")?.focus();
+        break;
+      case "bulkSave":
+        this.saveBulk();
+        break;
       case "fixCancel":
         this.fixRow = null;
         this.render();
@@ -437,7 +702,9 @@ export class RowsScreen {
 
   /** True when a filter of this page (not the report bar's period or member) is set. */
   private filtered(): boolean {
-    return Object.values(this.local).some((v) => v !== undefined) || this.query.trim() !== "" || this.state.drill !== null;
+    return (
+      Object.values(this.local).some((v) => v !== undefined) || this.query.trim() !== "" || this.onlyFixed || this.state.drill !== null
+    );
   }
 
   /** Deletes the open row's transaction after asking. */
@@ -470,7 +737,7 @@ export class RowsScreen {
   private fixEditor(r: LedgerRow, fixes: Fix[], lockedThrough: string): string {
     const wrap = (body: string) =>
       html`<tr class="fix-editor">
-        <td colspan="7">${raw(body)}</td>
+        <td colspan="8">${raw(body)}</td>
       </tr>`;
     if (isLocked(r.month, lockedThrough)) {
       return wrap(
@@ -488,8 +755,9 @@ export class RowsScreen {
         </div>`,
       );
     }
+    const p = this.session.state.project;
     const orig = this.original(r.txId);
-    if (!orig) return wrap(html`<p class="small bad-text">${t("fixNoRow")}</p>`);
+    if (!p || !orig) return wrap(html`<p class="small bad-text">${t("fixNoRow")}</p>`);
     const fix = fixes.find((f) => f.txId === r.txId && !f.parts);
     const opt = (v: string, label: string, sel: boolean) => html`<option value="${v}" ${raw(sel ? "selected" : "")}>${label}</option>`;
     const cls = r.class.toLowerCase();
@@ -508,7 +776,7 @@ export class RowsScreen {
         <div class="fix-fields">
           ${raw(field(t("colDate"), dateField(r.date, html`data-fixv="date" aria-label="${t("colDate")}"`)))}
           ${raw(field(t("colDescription"), text("description", r.description)))} ${raw(field(t("colInfo"), text("info", r.info)))}
-          ${raw(r.split ? "" : field(t("colAmount"), html`<input class="num-input" data-fixv="amount" inputmode="decimal" value="${formatInput(r.amount, 2)}" />`))}
+          ${raw(!canFixAmount(p, r) ? "" : field(t("colAmount"), html`<input class="num-input" data-fixv="amount" inputmode="decimal" value="${formatInput(r.amount, 2)}" />`))}
           ${raw(
             field(
               t("fieldClass"),
@@ -547,7 +815,7 @@ export class RowsScreen {
     }
     const old = p.getFixes().find((f) => f.txId === r.txId && !f.parts);
     const wanted: FixValues = {
-      date: parseDateField(val("date")) ?? orig.date,
+      date: parseDateField(val("date")) ?? "",
       description: val("description"),
       info: val("info"),
       amount: r.split || !amountText ? undefined : amount,
@@ -555,7 +823,12 @@ export class RowsScreen {
       category: val("category"),
       subCategory: val("subCategory"),
     };
-    const fix = remove ? null : fixFromValues(old?.id ?? nextFixId(p.getFixes()), r.txId, orig, wanted, old?.owner);
+    const id = old?.id ?? nextFixId(p.getFixes());
+    const fix = remove
+      ? null
+      : isWaiting(p, r.txId)
+        ? fixOnWaiting(id, r, old, wanted)
+        : fixFromValues(id, r.txId, orig, wanted, old?.owner);
     let locked: string[] = [];
     this.session.change((proj) => {
       locked = setTransactionFix(proj, r.txId, fix);

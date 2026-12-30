@@ -16,6 +16,8 @@ export interface RowFilter {
   category?: string;
   subCategory?: string;
   description?: string;
+  /** The account, as written. */
+  account?: string;
   /** Any of these categories (lower case). */
   categories?: readonly string[];
   /** Any of these classes (lower case). */
@@ -30,6 +32,7 @@ export function matches(r: LedgerRow, f: RowFilter): boolean {
     (f.category === undefined || lc(r.category) === lc(f.category)) &&
     (f.subCategory === undefined || lc(r.subCategory) === lc(f.subCategory)) &&
     (f.description === undefined || r.description === f.description) &&
+    (f.account === undefined || r.account === f.account) &&
     (f.categories === undefined || f.categories.includes(lc(r.category))) &&
     (f.classes === undefined || f.classes.includes(lc(r.class)))
   );

@@ -50,3 +50,8 @@ export function assignIds(
 export function ledgerRowId(tx: string, owner: string, split: boolean): string {
   return split ? `${tx}:${owner}` : tx;
 }
+
+/** The tx id in an actual row's id, also of a member's row (`:owner`) and of a part of a split fix (`#n`). */
+export function txOfRowId(rowId: string): string {
+  return rowId.split(/[:#]/, 1)[0]!;
+}

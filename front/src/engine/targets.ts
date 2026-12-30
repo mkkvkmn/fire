@@ -20,9 +20,14 @@ export function monthEnds(start: string, end: string): string[] {
   return out;
 }
 
-/** A target row's id. A rename of its category rebuilds it (project/categories.ts renamedRow). */
+/** A target row's id. A rename of its category or its member rebuilds it (withTargetId). */
 export function targetRowId(t: Pick<Target, "name" | "owner" | "class" | "category" | "subCategory">, month: string): string {
   return ["target", t.name, t.owner, t.class, t.category, t.subCategory, month].join(":");
+}
+
+/** A stored target row with the id its target gives it now, after a rename in the row. */
+export function withTargetId(r: LedgerRow): LedgerRow {
+  return { ...r, rowId: targetRowId({ ...r, name: r.description }, r.month) };
 }
 
 export function targetRows(targets: Target[]): LedgerRow[] {

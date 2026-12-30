@@ -3,26 +3,34 @@
 import { ask, askText } from "../ui/dialog";
 import { slugName, type Session } from "../app/session";
 import { isEmptyDiff, type LedgerDiff } from "../engine/diff";
+import { addMonths, monthsBetween } from "../analytics/period";
 import { previousMonth } from "../engine/lock";
-import { applyRefresh, members, planRefresh, previewLock, renameMember, saveDraft, setLock, type RefreshPlan } from "../project/service";
-import { canSaveInPlace, EXTENSION, projectFileName } from "../storage/projectFile";
-import { renderDiff } from "../ui/diffView";
-import { formatCount } from "../ui/format";
+import { makeDefaultMember, members, previewRecalc, recalcOpen, renameMember, setLock } from "../project/service";
+import { canSaveInPlace, projectFileName } from "../storage/projectFile";
+import { renderReview } from "../ui/diffView";
+import { formatCount, formatDate } from "../ui/format";
 import { html, raw } from "../ui/html";
 import { icon } from "../ui/icons";
-import { PeriodPicker } from "../ui/periodPicker";
 import { footer } from "../ui/shell";
-import { fmt, locale, plural, t } from "../ui/texts";
+import { fmt, getLang, locale, plural, t } from "../ui/texts";
 
-function backupName(fileName: string, now = new Date()): string {
-  const base = (fileName || "fire").replace(EXTENSION, "").replace(/\.sqlite$/, "");
-  const p = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}`;
-  return `${base}-backup-${stamp}${EXTENSION}`;
+/** A month in words, in full: "Joulukuu 2026". */
+function monthName(month: string): string {
+  const name = new Intl.DateTimeFormat(locale(), { month: "long" }).format(
+    new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1),
+  );
+  return `${name.replace(/^./, (c) => c.toUpperCase())} ${month.slice(0, 4)}`;
 }
 
-/** `2024-10` as `10/2024`. */
-const mmyyyy = (m: string) => `${m.slice(5, 7)}/${m.slice(0, 4)}`;
+/** Finnish writes a month name in lower case inside a sentence. */
+const lower = (name: string) => (getLang() === "fi" ? name.toLowerCase() : name);
+
+/** Months a..b in words: "Syyskuu \u2013 joulukuu 2026", "Joulukuu 2024 \u2013 marraskuu 2026", or one month alone. */
+function monthSpan(a: string, b: string): string {
+  if (a === b) return monthName(a);
+  const start = a.slice(0, 4) === b.slice(0, 4) ? (monthName(a).split(" ")[0] ?? "") : monthName(a);
+  return `${start} \u2013 ${lower(monthName(b))}`;
+}
 
 /** Files listed before "Näytä kaikki", newest first (as on Tuonti › Tiedostot). */
 const RECENT_FILES = 10;
@@ -30,10 +38,12 @@ const RECENT_FILES = 10;
 export class ProjectScreen {
   private showInfo = false;
   private allFiles = false;
-  private pendingLock: { revision: number; month: string; diff: LedgerDiff } | null = null;
-  private pendingRefresh: { revision: number; plan: RefreshPlan; backedUp: boolean } | null = null;
-  private readonly lockPicker: PeriodPicker;
-  private readonly refreshPicker: PeriodPicker;
+  /** The one part of the lock card that is open: which months to open, how far to lock, or the review. */
+  private lockPanel:
+    | { kind: "open"; choice: "last" | "from" | "all"; from: string }
+    | { kind: "lock"; through: string }
+    | { kind: "recalc"; revision: number; diff: LedgerDiff }
+    | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -46,10 +56,6 @@ export class ProjectScreen {
       showEdits: () => {},
     },
   ) {
-    const first = () => this.monthRange()[0];
-    const last = () => this.monthRange()[1];
-    this.lockPicker = new PeriodPicker({ mode: "month", quick: ["month", "prevMonth"], first, last, onChange: () => this.render() });
-    this.refreshPicker = new PeriodPicker({ mode: "range", quick: ["all", "12", "prev"], first, last, onChange: () => this.render() });
     root.addEventListener("click", (e) => this.onClick(e));
     root.addEventListener("change", (e) => this.onChange(e));
   }
@@ -76,22 +82,17 @@ export class ProjectScreen {
       this.root.innerHTML = "";
       return;
     }
-    const [first, last] = this.monthRange();
     const locked = p.getSettings().lockedThrough;
-    if (!this.lockPicker.to) this.lockPicker.set(locked || last, locked || last);
-    if (!this.refreshPicker.to) this.refreshPicker.set(first, locked || last);
     this.root.innerHTML = html` <div class="page-head">
         <div><h1>${t("navProject")}</h1></div>
       </div>
       <div class="grid g-hero">${raw(this.fileCard())}${raw(this.stats())}</div>
-      <div class="grid g-2 project-tools">${raw(this.lockCard(locked))}${raw(this.refreshCard())}</div>
+      <div class="project-tools">${raw(this.lockCard(locked))}</div>
       <div class="section-label">${t("membersTitle")}</div>
       ${raw(this.membersCard())}
       <div class="section-label">${t("sourceFilesTitle")}</div>
       ${raw(this.filesCard())}
       <div class="phone-foot">${raw(footer())}</div>`;
-    this.lockPicker.mount(this.root.querySelector<HTMLElement>("[data-lock-picker]"));
-    this.refreshPicker.mount(this.root.querySelector<HTMLElement>("[data-refresh-picker]"));
   }
 
   /** The project's file name, or the name Save will suggest for a project never saved. */
@@ -307,76 +308,130 @@ export class ProjectScreen {
     </section>`;
   }
 
+  /**
+   * The lock as two rows, the open months and the locked ones, each with its own actions. Moving
+   * the lock changes no row. The rows of open months that differ from the current settings change
+   * only in "Laske uudelleen", after the review it shows.
+   */
   private lockCard(locked: string): string {
-    const s = this.session.state;
-    const pending = this.pendingLock?.revision === s.revision ? this.pendingLock : null;
-    const box = pending
-      ? html`<div class="confirm-box">
-          <h3>${pending.month ? fmt("lockConfirmTitle", { m: mmyyyy(pending.month) }) : t("unlockConfirmTitle")}</h3>
-          ${raw(renderDiff(pending.diff))}
-          <div class="actions">
-            <button type="button" class="primary" data-a="lockConfirm">${t("applyChanges")}</button>
-            <button type="button" class="ghost" data-a="lockCancel">${t("cancel")}</button>
-          </div>
-        </div>`
-      : "";
-    return html`<section class="card">
-      <div class="card-head">
-        <h2 class="h3">${t("lockTitle")}</h2>
-        <span class="pill">${raw(icon("lock"))}${locked ? fmt("lockedThroughPill", { m: mmyyyy(locked) }) : t("nothingLockedPill")}</span>
-      </div>
-      <p class="small muted">${t("lockBodyNew")}</p>
-      <div class="actions">
-        <span>${t("lockThrough")}</span>
-        <div data-lock-picker></div>
-        <button type="button" data-a="lockPreview">${t("lockPreview")}</button>
-        ${raw(locked ? html`<button type="button" class="ghost" data-a="unlock">${t("unlockAllButton")}</button>` : "")}
-      </div>
-      ${raw(box)}
-    </section>`;
-  }
+    const p = this.session.state.project;
+    if (!p) return "";
+    const [first, last] = this.monthRange();
+    const prev = previousMonth(new Date());
+    const now = addMonths(prev, 1);
+    const openFrom = locked ? addMonths(locked, 1) : first;
+    const openTo = last > now ? last : now;
+    // only a month that has ended can be locked: an unfinished one still gets rows
+    const lockable = monthsBetween(openFrom, prev).reverse();
+    const lockedFrom = locked && first > locked ? locked : first;
+    const lockedMonths = locked ? monthsBetween(lockedFrom, locked).reverse() : [];
+    const panel = this.lockPanel?.kind === "recalc" && this.lockPanel.revision !== this.session.state.revision ? null : this.lockPanel;
+    const notes = [
+      openFrom <= now ? fmt("lockFromDate", { m: monthName(now).split(" ")[0] ?? "", d: formatDate(`${addMonths(now, 1)}-01`) }) : "",
+    ].filter(Boolean);
+    const button = (a: string, text: string, on: boolean) =>
+      html`<button type="button" class="${on ? "on" : ""}" aria-expanded="${on ? "true" : "false"}" data-a="${a}">${text}</button>`;
+    const options = (months: string[], picked: string) =>
+      months.map((m) => html`<option value="${m}" ${m === picked ? "selected" : ""}>${monthName(m)}</option>`).join("");
 
-  private refreshCard(): string {
-    const s = this.session.state;
-    const pending = this.pendingRefresh?.revision === s.revision ? this.pendingRefresh : null;
-    let box = "";
-    if (pending) {
-      const plan = pending.plan;
-      const title = fmt("refreshPlanPeriod", { from: mmyyyy(plan.from), to: mmyyyy(plan.to) });
-      const buttons = isEmptyDiff(plan.diff)
-        ? html`<div class="actions"><button type="button" class="ghost" data-a="refreshCancel">${t("close")}</button></div>`
-        : html`<p class="small muted">${t("backupNote")}</p>
-            <div class="actions">
-              ${raw(s.sample ? "" : html`<button type="button" data-a="backup">${raw(icon("download"))}${pending.backedUp ? t("backupDone") : t("backupFirst")}</button>`)}
-              <button type="button" class="primary" data-a="refreshApply">${t("applyRefresh")}</button>
-              <button type="button" class="ghost" data-a="refreshCancel">${t("cancel")}</button>
-            </div>`;
-      box = html`<div class="confirm-box">
-        <h3>${title}</h3>
-        ${raw(renderDiff(plan.diff))}${raw(buttons)}
+    let openPanel = "";
+    if (panel?.kind === "open") {
+      const radio = (choice: string, body: string) =>
+        html`<label class="lock-choice">
+          <input type="radio" name="lockOpen" data-lock-choice="${choice}" ${panel.choice === choice ? "checked" : ""} />${raw(body)}
+        </label>`;
+      openPanel = html`<div class="confirm-box">
+        <h3>${t("lockOpenWhich")}</h3>
+        ${raw(radio("last", html`<span>${fmt("lockOpenLast", { m: lower(monthName(locked)) })}</span>`))}
+        ${raw(
+          lockedMonths.length > 1
+            ? radio(
+                "from",
+                html`<span>${t("lockOpenFrom")}</span>
+                  <select data-lock-from aria-label="${t("lockOpenFrom")}">
+                    ${raw(options(lockedMonths.slice(1), panel.from))}
+                  </select>`,
+              ) + radio("all", html`<span>${fmt("lockOpenAllMonths", { n: lockedMonths.length })}</span>`)
+            : "",
+        )}
+        <div class="actions">
+          <span class="small muted grow">${t("lockOpenNoChange")}</span>
+          <button type="button" class="ghost" data-a="lockCancel">${t("cancel")}</button>
+          <button type="button" class="primary" data-a="openConfirm">${t("lockOpenDo")}</button>
+        </div>
       </div>`;
     }
-    return html`<section class="card">
-      <div class="card-head"><h2 class="h3">${t("refreshTitleNew")}</h2></div>
-      <p class="small muted">${t("refreshBodyNew")}</p>
-      <div class="actions">
-        <div data-refresh-picker></div>
-        <button type="button" data-a="refreshPlan">${raw(icon("refresh"))}${t("refreshPreview")}</button>
+    let lockPanel = "";
+    if (panel?.kind === "lock") {
+      lockPanel = html`<div class="confirm-box">
+        <h3>${t("lockThroughWhich")}</h3>
+        <label class="lock-choice">
+          <span>${t("lockLastMonth")}</span>
+          <select data-lock-through aria-label="${t("lockLastMonth")}">
+            ${raw(options(lockable, panel.through))}
+          </select>
+        </label>
+        <div class="actions">
+          <span class="small muted grow">${t("lockKeeps")}</span>
+          <button type="button" class="ghost" data-a="lockCancel">${t("cancel")}</button>
+          <button type="button" class="primary" data-a="lockConfirm">${t("lockDo")}</button>
+        </div>
+      </div>`;
+    }
+    if (panel?.kind === "recalc") {
+      lockPanel = isEmptyDiff(panel.diff)
+        ? html`<div class="confirm-box">
+            <p class="ok-text">${t("recalcSame")}</p>
+            <div class="actions"><button type="button" class="ghost" data-a="lockCancel">${t("close")}</button></div>
+          </div>`
+        : html`<div class="confirm-box">
+            ${raw(renderReview(panel.diff))}
+            <div class="actions">
+              <span class="small muted grow">${t("recalcNothingYet")}</span>
+              <button type="button" class="ghost" data-a="lockCancel">${t("recalcReject")}</button>
+              <button type="button" class="primary" data-a="recalcConfirm">${t("recalcAccept")}</button>
+            </div>
+          </div>`;
+    }
+    return html`<section class="card lock-card">
+      <div class="card-head"><h2 class="h3">${t("lockTitle")}</h2></div>
+      <div class="lock-state">
+        ${raw(icon("unlock"))}
+        <div>
+          <span class="small lock-open-label">${t("lockStateOpen")}</span>
+          <b>${openFrom <= openTo ? monthSpan(openFrom, openTo) : fmt("lockOpenFromOn", { m: monthName(openFrom) })}</b>
+          ${raw(notes.map((n) => html`<span class="small muted">${n}</span>`).join(""))}
+        </div>
+        <div class="actions">
+          ${raw(button("recalc", t("recalcButton"), panel?.kind === "recalc"))}
+          ${raw(lockable.length ? button("lockChoose", t("lockDo"), panel?.kind === "lock") : "")}
+        </div>
       </div>
-      ${raw(box)}
+      ${raw(lockPanel)}
+      <div class="lock-state">
+        ${raw(icon("lock"))}
+        <div>
+          <span class="small muted">${t("lockStateLocked")}</span>
+          <b>${locked ? monthSpan(lockedFrom, locked) : t("lockNone")}</b>
+        </div>
+        <div class="actions">${raw(locked ? button("openChoose", t("lockOpenButton"), panel?.kind === "open") : "")}</div>
+      </div>
+      ${raw(openPanel)}
     </section>`;
-  }
-
-  private moveLock(month: string): void {
-    const p = this.session.state.project;
-    if (!p) return;
-    // Always confirm: the button says "preview", so it must not lock on its own.
-    this.pendingLock = { revision: this.session.state.revision, month, diff: previewLock(p, month) };
-    this.render();
   }
 
   private onChange(e: Event): void {
     const el = e.target as HTMLInputElement;
+    // the choices of the lock card: kept as the user sets them, with no new render
+    const panel = this.lockPanel;
+    if (panel?.kind === "open" && el.dataset.lockChoice) panel.choice = el.dataset.lockChoice as typeof panel.choice;
+    if (panel?.kind === "open" && el.dataset.lockFrom !== undefined) {
+      panel.from = el.value;
+      panel.choice = "from";
+      const radio = this.root.querySelector<HTMLInputElement>('[data-lock-choice="from"]');
+      if (radio) radio.checked = true;
+    }
+    if (panel?.kind === "lock" && el.dataset.lockThrough !== undefined) panel.through = el.value;
     const from = el.dataset.member;
     if (from === undefined) return;
     const to = el.value.trim();
@@ -432,7 +487,7 @@ export class ProjectScreen {
         break;
       case "makeDefault": {
         const m = btn.dataset.m ?? "";
-        s.change((p) => saveDraft(p, { defaultOwner: m }));
+        s.change((p) => makeDefaultMember(p, m));
         break;
       }
       case "addMember": {
@@ -448,49 +503,57 @@ export class ProjectScreen {
         s.change((p) => p.setSettings({ members: p.getSettings().members.filter((x) => x !== m) }));
         break;
       }
-      case "lockPreview":
-        this.moveLock(this.lockPicker.to);
+      case "openChoose": {
+        const locked = s.state.project?.getSettings().lockedThrough ?? "";
+        if (!locked) return;
+        this.lockPanel = this.lockPanel?.kind === "open" ? null : { kind: "open", choice: "last", from: addMonths(locked, -1) };
+        this.render();
         break;
-      case "unlock":
-        this.moveLock("");
+      }
+      case "openConfirm": {
+        const panel = this.lockPanel;
+        const p = s.state.project;
+        if (panel?.kind !== "open" || !p) return;
+        const locked = p.getSettings().lockedThrough;
+        const [first] = this.monthRange();
+        // the lock moves to the month before the first one that opens; nothing stays locked before the first row
+        const to = panel.choice === "all" ? "" : addMonths(panel.choice === "from" ? panel.from : locked, -1);
+        this.lockPanel = null;
+        s.change((proj) => setLock(proj, to < first ? "" : to));
         break;
+      }
+      case "lockChoose": {
+        const p = s.state.project;
+        if (!p) return;
+        const locked = p.getSettings().lockedThrough;
+        const through = previousMonth(new Date());
+        if (locked && through <= locked) return;
+        this.lockPanel = this.lockPanel?.kind === "lock" ? null : { kind: "lock", through };
+        this.render();
+        break;
+      }
       case "lockConfirm": {
-        if (this.pendingLock?.revision !== s.state.revision) return;
-        const month = this.pendingLock.month;
-        this.pendingLock = null;
-        s.change((p) => setLock(p, month));
+        const panel = this.lockPanel;
+        if (panel?.kind !== "lock") return;
+        this.lockPanel = null;
+        s.change((p) => setLock(p, panel.through));
+        break;
+      }
+      case "recalc": {
+        const p = s.state.project;
+        if (!p) return;
+        this.lockPanel = this.lockPanel?.kind === "recalc" ? null : { kind: "recalc", revision: s.state.revision, diff: previewRecalc(p) };
+        this.render();
+        break;
+      }
+      case "recalcConfirm": {
+        if (this.lockPanel?.kind !== "recalc" || this.lockPanel.revision !== s.state.revision) return;
+        this.lockPanel = null;
+        s.change((p) => recalcOpen(p));
         break;
       }
       case "lockCancel":
-        this.pendingLock = null;
-        this.render();
-        break;
-      case "refreshPlan": {
-        const p = s.state.project;
-        if (!p) return;
-        this.pendingRefresh = {
-          revision: s.state.revision,
-          plan: planRefresh(p, this.refreshPicker.from, this.refreshPicker.to),
-          backedUp: false,
-        };
-        this.render();
-        break;
-      }
-      case "backup":
-        if (!this.pendingRefresh) return;
-        s.download(backupName(s.state.fileName));
-        this.pendingRefresh.backedUp = true;
-        this.render();
-        break;
-      case "refreshApply": {
-        if (this.pendingRefresh?.revision !== s.state.revision) return;
-        const plan = this.pendingRefresh.plan;
-        this.pendingRefresh = null;
-        s.change((p) => applyRefresh(p, plan));
-        break;
-      }
-      case "refreshCancel":
-        this.pendingRefresh = null;
+        this.lockPanel = null;
         this.render();
         break;
     }

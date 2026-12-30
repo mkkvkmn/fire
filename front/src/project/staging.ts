@@ -7,7 +7,19 @@ import { matchProfile } from "../engine/profiles";
 import { readSourceRows, readTable, type RowProblem } from "../engine/read";
 import type { Fix, LedgerRow, SourceProfile, SourceRow } from "../engine/types";
 import type { Project } from "../storage/project";
-import { acceptLate, computeLedger, droppedTxIds, ensureAccountOwners, importFile, ignoreLate, rebuildLedger } from "./service";
+import {
+  acceptLate,
+  computeLedger,
+  droppedTxIds,
+  ensureAccountOwners,
+  freeHeld,
+  importFile,
+  ignoreLate,
+  preferProfile,
+  rebuildLedger,
+  saveProfile,
+  updateProfile,
+} from "./service";
 
 export interface StagedFile {
   key: number;
@@ -118,6 +130,25 @@ export class Staging {
     this.read(project);
   }
 
+  /**
+   * Saves the file profile the user made or picked for one file and reads the file with it. It is
+   * also the next choice for files like this (preferProfile), and it takes the other staged files
+   * that had no profile and match it.
+   */
+  useProfile(project: Project, key: number, profile: SourceProfile): void {
+    const file = this.files.find((x) => x.key === key);
+    if (!file) return;
+    const exists = project.getProfiles().some((p) => p.id === profile.id);
+    const used = project.getSourceFiles().some((f) => f.profileId === profile.id);
+    if (exists && used) updateProfile(project, profile);
+    else saveProfile(project, profile);
+    preferProfile(project, profile.id, file.name);
+    this.setProfile(project, key, profile.id);
+    for (const f of this.files) {
+      if (f.profileId === "" && matchProfile(f.name, [profile])) this.setProfile(project, f.key, profile.id);
+    }
+  }
+
   /** Re-reads every staged file in order, so occurrence numbers match what commit() will store. */
   read(project: Project): void {
     this.readFor = project.rowsVersion;
@@ -133,7 +164,14 @@ export class Staging {
       f.problems = [];
       f.cut = null;
       f.error = "";
-      const profile = profiles.get(f.profileId);
+      let profile = profiles.get(f.profileId);
+      if (!profile) {
+        // no profile yet, or its profile was deleted in Asetukset: the file takes the saved profile
+        // that knows its name now, else it waits for one
+        profile = matchProfile(f.name, [...profiles.values()]);
+        f.profileId = profile?.id ?? "";
+        f.recognised = Boolean(profile);
+      }
       if (!profile) continue;
       try {
         const table = readTable(f.name, f.bytes, profile);
@@ -240,6 +278,7 @@ export class Staging {
       }
       // the same decision as "Jätä pois" in Tarkistukset
       for (const tx of superseded) project.setDuplicateDecision(`invalid:${tx}`, `drop:${tx}`);
+      freeHeld(project, superseded);
       if (this.fixes.length > 0) project.setFixes([...project.getFixes(), ...this.fixes]);
       // every new account gets an owner: the one chosen in Tarkistukset, else the default owner
       ensureAccountOwners(project, this.accountOwners);

@@ -1,14 +1,17 @@
 // Tests the change badge of the Dashboard: the debt change reads in the direction a reader expects.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flowTree, FLOWS } from "../../analytics/flows";
 import { avg12, Model } from "../../analytics/measures";
-import { monthsBetween } from "../../analytics/period";
+import { monthsBetween, type Period } from "../../analytics/period";
+import type { ReportState } from "../../app/reportState";
+import type { LedgerRow } from "../../engine/types";
 import { runSample } from "../../engine/testing/sampleData";
 import type { FireSettings } from "../../storage/project";
-import { debtChange, debtDelta, deltaHtml, fireWithDefaults, flowValues, pctChange, SMALL_BASE } from "./overview";
+import { debtChange, debtDelta, deltaHtml, fireWithDefaults, flowValues, OverviewScreen, pctChange, SMALL_BASE } from "./overview";
 import { setLang } from "../../ui/texts";
 
 setLang("en");
+afterEach(() => vi.unstubAllGlobals());
 
 describe("debt change", () => {
   it("shows a minus sign and the good (up) style when the debt fell", () => {
@@ -189,5 +192,52 @@ describe("fireWithDefaults", () => {
     expect(fireWithDefaults({ spend: 4000.5 }).spend).toBe(4001);
     expect(fireWithDefaults({ spend: null }).spend).toBeNull();
     expect(fireWithDefaults({ spend: "x" } as unknown as Partial<FireSettings>).spend).toBeNull();
+  });
+});
+
+describe("the earlier series in the Varallisuus chart", () => {
+  /** The rendered page: Varallisuus, with the period and the tab given. */
+  function page(custom: Period, wealthTab: string): string {
+    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify({ main: "wealth", wealthTab }), setItem: () => undefined });
+    vi.stubGlobal("document", { addEventListener: () => undefined });
+    const root = { innerHTML: "", addEventListener: () => undefined, querySelector: () => null, querySelectorAll: () => [] };
+    const month = (m: string): LedgerRow => ({ ...BALANCE, rowId: m, txId: m, date: `${m}-28`, month: m });
+    const model = new Model(monthsBetween("2020-01", "2023-12").map(month));
+    const state = {
+      filters: { owner: "", preset: "custom", custom, vs: "prevYear" },
+      model: () => model,
+      period: () => custom,
+      targetModel: () => null,
+      owners: () => [],
+    };
+    new OverviewScreen(root as unknown as HTMLElement, state as unknown as ReportState).render();
+    return root.innerHTML;
+  }
+  const BALANCE: LedgerRow = {
+    rowId: "",
+    txId: "",
+    date: "",
+    month: "",
+    account: "tili",
+    description: "Saldo",
+    info: "",
+    amountOriginal: 100,
+    class: "varat",
+    category: "käteinen",
+    subCategory: "",
+    ruleId: "1",
+    sourceFile: "f.csv",
+    rowType: "Actual",
+    share: 1,
+    amount: 100,
+    owner: "a",
+    split: false,
+  };
+
+  it.each(["all", "varat"])("says how many years earlier it is from (tab %s)", (tab) => {
+    const two = page({ from: "2022-01", to: "2023-12" }, tab);
+    expect(two).toContain(", 2 years earlier");
+    expect(two).not.toContain("a year earlier");
+    expect(page({ from: "2023-01", to: "2023-12" }, tab)).toContain("a year earlier");
   });
 });

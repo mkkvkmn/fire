@@ -1,6 +1,6 @@
 // Tests for categorise, split, fix, targets, diff and duplicates (mirrors test_s_04 to test_s_10).
 import { describe, expect, it } from "vitest";
-import { categorizeRow, compileRules, decidedTransactions, matchingRules, RuleError } from "./categorize";
+import { categorizeRow, compileRules, decidedTransactions, matchingRules } from "./categorize";
 import { diffLedger, isEmptyDiff } from "./diff";
 import { decisionKey, findPossibleDuplicates } from "./duplicates";
 import { applyFixes, fixOf } from "./fix";
@@ -132,8 +132,57 @@ describe("categorize", () => {
     expect(categorizeRow(c, { account: "", description: "", info: "", amount: 0 })?.class).toBe("pois");
   });
 
-  it("reports an invalid pattern with its rule id", () => {
-    expect(() => compileRules([rule({ id: "bad", description: "(" })])).toThrow(RuleError);
+  it("matches a rule's text as it is written, also where a pattern would read it another way", () => {
+    const row = (description: string) => ({ account: "", description, info: "", amount: 1 });
+    const c = compileRules([rule({ id: "fund", description: "Fund Europe ETF EUR (Dist)" })]);
+    // as plain text: the parentheses are in the row
+    expect(categorizeRow(c, row("Osto: fund europe etf eur (dist) 3 kpl"))?.ruleId).toBe("fund");
+    // as a pattern, as before: the parentheses only group
+    expect(categorizeRow(c, row("Fund Europe ETF EUR Dist"))?.ruleId).toBe("fund");
+    expect(categorizeRow(c, row("Fund Europe ETF EUR Acc"))).toBeNull();
+    // other characters with a meaning in a pattern
+    const price = compileRules([rule({ id: "p", description: "A+B [x] 1.5 €?" })]);
+    expect(categorizeRow(price, row("maksu a+b [x] 1.5 €?"))?.ruleId).toBe("p");
+  });
+
+  it("keeps the anchors and classes of a pattern: its letters alone do not match", () => {
+    const hits = (pattern: string, description: string) =>
+      categorizeRow(compileRules([rule({ id: "p", description: pattern })]), { account: "", description, info: "", amount: 1 }) !== null;
+    expect([hits("^ale", "Kalevala"), hits("^ale", "Alepa")]).toEqual([false, true]);
+    expect([hits("^alko$", "Palkokasvi"), hits("^alko$", "Alko")]).toEqual([false, true]);
+    expect([hits("Alko$", "Alkon tili"), hits("Alko$", "Oy Alko")]).toEqual([false, true]);
+    expect([hits("\\d+", "Lidl"), hits("\\d+", "Lidl 12")]).toEqual([false, true]);
+    // text with one of the signs still matches as it is written
+    expect(hits("C++ kurssi", "Maksu: C++ kurssi")).toBe(true);
+  });
+
+  it("matches the same words whatever the punctuation, in both directions", () => {
+    const row = (description: string) => ({ account: "", description, info: "", amount: 1 });
+    const bare = compileRules([rule({ id: "bare", description: "Fund Europe ETF EUR Dist" })]);
+    expect(categorizeRow(bare, row("FUND EUROPE ETF EUR (Dist)"))?.ruleId).toBe("bare");
+    expect(categorizeRow(bare, row("Osto: Fund Europe ETF, EUR - Dist."))?.ruleId).toBe("bare");
+    expect(categorizeRow(bare, row("Fund Europe ETF EUR Acc"))).toBeNull();
+    expect(categorizeRow(bare, row("Fund Europe EUR ETF Dist"))).toBeNull();
+    const dash = compileRules([rule({ id: "k", description: "K-Market" })]);
+    expect(categorizeRow(dash, row("k market töölö"))?.ruleId).toBe("k");
+    // text with no letter or digit has no words: it matches as written only
+    const mark = compileRules([rule({ id: "m", description: "--" })]);
+    expect(categorizeRow(mark, row("a b"))).toBeNull();
+    expect(categorizeRow(mark, row("a -- b"))?.ruleId).toBe("m");
+  });
+
+  it("keeps a pattern working as a pattern", () => {
+    const row = (description: string) => ({ account: "", description, info: "", amount: 1 });
+    const c = compileRules([rule({ id: "re", description: "^(prisma|lidl)\\b.*\\d$" })]);
+    expect(categorizeRow(c, row("Lidl Helsinki 4"))?.ruleId).toBe("re");
+    expect(categorizeRow(c, row("K-market Lidl 4"))).toBeNull();
+  });
+
+  it("takes text that is not a valid pattern as plain text, with no error", () => {
+    const c = compileRules([rule({ id: "open", description: "EUR (Dist" })]);
+    expect(categorizeRow(c, { account: "", description: "ETF eur (dist)", info: "", amount: 1 })?.ruleId).toBe("open");
+    expect(categorizeRow(c, { account: "", description: "ETF EUR Dist", info: "", amount: 1 })?.ruleId).toBe("open");
+    expect(categorizeRow(c, { account: "", description: "ETF EUR Acc", info: "", amount: 1 })).toBeNull();
   });
 });
 
@@ -286,6 +335,12 @@ describe("targets", () => {
 describe("diff", () => {
   it("is empty for identical ledgers", () => {
     expect(isEmptyDiff(diffLedger([ledgerRow()], [ledgerRow()]))).toBe(true);
+  });
+
+  it("reports a row whose text changed, with no change in its amount", () => {
+    const d = diffLedger([ledgerRow()], [ledgerRow({ description: "New text", info: "more", account: "other" })]);
+    expect(d.changed.map((c) => c.fields)).toEqual([["description", "info", "account"]]);
+    expect(d.months.map((m) => [m.changed, m.amountDelta])).toEqual([[1, 0]]);
   });
 
   it("reports added, removed and changed rows per month", () => {

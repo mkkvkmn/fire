@@ -43,12 +43,12 @@ export interface ComboSource {
 }
 
 /**
- * A combo inside a scrolling box (a table that scrolls sideways) would have its list cut off by the
- * box: there the list floats over the page, placed at the field, above it when there is no room below.
+ * A combo inside a box that hides what goes over its edge (a table that scrolls sideways, the bulk
+ * edit in its card) would have its list cut off by the box: there the list floats over the page, placed at the field, above it when there is no room below.
  * Other combos keep the list in the flow (CSS), so nothing changes for them.
  */
 function place(input: HTMLInputElement, list: HTMLElement): void {
-  const floating = input.closest(".table-wrap") !== null;
+  const floating = input.closest(".table-wrap, .bulk-form") !== null;
   list.classList.toggle("floating", floating);
   if (!floating) return;
   const r = input.getBoundingClientRect();
@@ -56,7 +56,9 @@ function place(input: HTMLInputElement, list: HTMLElement): void {
   const above = r.top - 12;
   const up = below < 160 && above > below;
   const width = Math.max(r.width, 220);
-  list.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
+  // a list wider than its field that would pass the window's edge ends where the field ends
+  const edge = window.innerWidth - 8;
+  list.style.left = `${Math.max(8, r.left + width > edge ? Math.min(r.right, edge) - width : r.left)}px`;
   list.style.width = `${width}px`;
   list.style.top = up ? "auto" : `${r.bottom + 4}px`;
   list.style.bottom = up ? `${window.innerHeight - r.top + 4}px` : "auto";

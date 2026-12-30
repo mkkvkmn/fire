@@ -195,7 +195,7 @@ export function migrateV2(project: Project, found: V2Found, opts: MigrateOptions
   if (nordnet) {
     profiles = profiles.map((p) =>
       p.filePattern === NORDNET_PREPROCESSED
-        ? { ...p, name: "nordnet_salkkuraportti", filePattern: "nordnet_salkkuraportti\\.csv", preprocessor: "nordnet-portfolio" }
+        ? { ...p, name: "nordnet_salkkuraportti", filePattern: "nordnet_salkkuraportti", preprocessor: "nordnet-portfolio" }
         : p,
     );
   }

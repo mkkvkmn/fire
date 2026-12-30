@@ -38,6 +38,12 @@ export interface ProjectSettings {
   categories: CategoryEntry[] | null;
   /** What the reports last showed: the member, the period and the comparison. null = nothing chosen in this project yet. */
   reportView: ReportView | null;
+  /**
+   * Rows of open months that wait for a review (engine/lock.ts, `applyHeld`): row id to the mark of
+   * the result the current settings give it. Such a row keeps its stored values. Opening the lock
+   * fills this, so opening changes no row.
+   */
+  held: Record<string, string>;
 }
 
 export interface ReportView {
@@ -73,6 +79,7 @@ const DEFAULT_SETTINGS: ProjectSettings = {
   accountOwners: {},
   categories: null,
   reportView: null,
+  held: {},
 };
 
 export interface SourceFileInfo {
@@ -409,6 +416,13 @@ export class Project {
   getSourceFileBytes(id: number): Uint8Array | null {
     const r = this.all("SELECT bytes FROM source_files WHERE id = ?", [id])[0];
     return r && r.bytes instanceof Uint8Array ? r.bytes : null;
+  }
+
+  /** The stored rows of one file as exported (header -> text), in the file's order. */
+  getRawColumns(sourceFileId: number): Record<string, string>[] {
+    return this.all("SELECT columns FROM raw_rows WHERE source_file_id = ? ORDER BY row_index", [sourceFileId]).map(
+      (r) => JSON.parse(str(r.columns)) as Record<string, string>,
+    );
   }
 
   setSourceFileProfile(id: number, profileId: string): void {

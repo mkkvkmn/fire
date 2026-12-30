@@ -93,6 +93,10 @@ export async function askText(label: string, value = ""): Promise<string | null>
  * Asks for several fields at once: `body` is their markup, each with a `name`. The first text input
  * must have a value. Resolves the values by name (as typed), or null when cancelled.
  */
-export async function askFields(body: string, setup?: (d: HTMLElement) => void): Promise<Record<string, string> | null> {
-  return (await open(body, t("ok"), false, setup))?.fields ?? null;
+export async function askFields(
+  body: string,
+  setup?: (d: HTMLElement) => void,
+  opts: { ok?: string } = {},
+): Promise<Record<string, string> | null> {
+  return (await open(body, opts.ok ?? t("ok"), false, setup))?.fields ?? null;
 }

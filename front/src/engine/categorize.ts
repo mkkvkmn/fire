@@ -16,15 +16,6 @@ export interface Category {
   subCategory: string;
 }
 
-export class RuleError extends Error {
-  constructor(
-    readonly ruleId: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 export function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -71,21 +62,86 @@ export function normalizeAmountMatch(value: string): AmountMatch {
   return v === "pos" || v === "neg" || v === "zero" ? v : "any";
 }
 
-export interface CompiledRule {
-  rule: Rule;
-  account: RegExp | null;
-  description: RegExp | null;
-  info: RegExp | null;
+/** One field's condition of a rule: true when the text fits it. */
+export interface RulePattern {
+  test(text: string): boolean;
 }
 
-function compilePattern(rule: Rule, field: "account" | "description" | "info"): RegExp | null {
+export interface CompiledRule {
+  rule: Rule;
+  account: RulePattern | null;
+  description: RulePattern | null;
+  info: RulePattern | null;
+}
+
+/** Text as its words: lower case, with every run of punctuation and spaces as one space. */
+function words(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/**
+ * A row's text in lower case and as its words. Every rule asks for the same three texts of a row
+ * (account, description, info), one rule after another, so the last few texts are kept: with
+ * many rules, working them out again each time is most of the time of a categorisation.
+ */
+interface TextForms {
+  text: string;
+  lower: string;
+  words: string;
+  /** Has a letter outside the Latin alphabets, where a pattern and lower case can fold case differently. */
+  exotic: boolean;
+}
+const recent: (TextForms | undefined)[] = [undefined, undefined, undefined, undefined];
+let oldest = 0;
+function formsOf(text: string): TextForms {
+  for (const f of recent) if (f !== undefined && f.text === text) return f;
+  const f = { text, lower: text.toLowerCase(), words: words(text), exotic: /[\u0250-\uffff]/.test(text) };
+  recent[oldest] = f;
+  oldest = (oldest + 1) % recent.length;
+  return f;
+}
+
+/**
+ * A rule's text matches in two ways, in any letter case. As plain text: the row's text has the same
+ * words in the same order, whatever the punctuation, so "ETF EUR Dist" and "ETF EUR (Dist)" find
+ * each other. And as a pattern (a regular expression, as in v2). Text that is not a valid pattern
+ * ("EUR (Dist") is plain text only. Text with an anchor, a class or a repeat ("^ale", "\d+") is no
+ * words: without those signs it would match what the pattern leaves out ("Kalevala", "Lidl").
+ */
+function compilePattern(rule: Rule, field: "account" | "description" | "info"): RulePattern | null {
   const p = rule[field];
   if (isMatchAll(p)) return null;
+  const plain = p.toLowerCase();
+  // "" for a pattern's signs, and for text with no letter or digit: no word match
+  const asWords = /[\\^$*+?|[\]{}]/.test(p) ? "" : words(p);
+  let pattern: RegExp | null = null;
   try {
-    return new RegExp(p, "i");
-  } catch (e) {
-    throw new RuleError(rule.id, `rule ${rule.id}: invalid ${field} pattern "${p}": ${(e as Error).message}`);
+    pattern = new RegExp(p, "i");
+  } catch {
+    // not a pattern: plain text
   }
+  // Most rules are plain words ("K Market", "Netflix"). For them the word match finds everything the
+  // pattern would, in one search of a text that is kept, so the pattern is not run: with many
+  // rules and rows that makes a categorisation several times faster.
+  if (pattern !== null && asWords !== "" && asWords === plain) {
+    const literal = pattern;
+    return {
+      test: (text) => {
+        const row = formsOf(text);
+        return row.words.includes(asWords) || (row.exotic && literal.test(text));
+      },
+    };
+  }
+  return {
+    test: (text) => {
+      if (pattern !== null && pattern.test(text)) return true;
+      const row = formsOf(text);
+      return row.lower.includes(plain) || (asWords !== "" && row.words.includes(asWords));
+    },
+  };
 }
 
 export function compileRules(rules: Rule[]): CompiledRule[] {

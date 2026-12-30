@@ -49,6 +49,8 @@ describe("v2 migration", () => {
     expect(r.fixesUnmatched).toBe(0);
     expect(r.parity?.differences).toEqual([]);
     expect(r.parity?.months).toBeGreaterThan(20);
+    // as plain text, so a file name with a date after it matches too
+    expect(p.getProfiles().find((x) => x.preprocessor === "nordnet-portfolio")?.filePattern).toBe("nordnet_salkkuraportti");
     // every account has an explicit owner, so the default owner is only a suggestion afterwards
     const owners = p.getSettings().accountOwners;
     expect([...new Set(p.getSourceRows().map((x) => x.fields.account))].filter((a) => a && !owners[a])).toEqual([]);

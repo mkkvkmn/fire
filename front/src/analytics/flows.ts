@@ -2,7 +2,7 @@
 // share, 12kk ka and its change, plus the monthly series for the charts.
 import type { LedgerRow } from "../engine/types";
 import { avg12, change12, lastYear, matches, menot, osinkotulot, tulot, type Measure, type Model, type RowFilter } from "./measures";
-import { monthsBetween, type Period } from "./period";
+import { monthsBetween, shiftPeriod, type Period } from "./period";
 
 export type FlowKind = "tulot" | "menot" | "osingot";
 
@@ -33,6 +33,8 @@ export interface FlowNode {
   change12: number | null;
   /** True when the node has no rows in the period. */
   inactive: boolean;
+  /** True when the node has no rows in the comparison period (`back` months earlier) either. */
+  inactiveLastYear: boolean;
   children: FlowNode[];
 }
 
@@ -49,7 +51,16 @@ function groupKey(r: LedgerRow, level: Level): string {
 }
 
 /** Rows ever seen for the flow, so a node can show its change even with nothing in the period. */
-function tree(m: Model, kind: FlowKind, p: Period, rows: LedgerRow[], depth: number, filter: RowFilter, total: number): FlowNode[] {
+function tree(
+  m: Model,
+  kind: FlowKind,
+  p: Period,
+  rows: LedgerRow[],
+  depth: number,
+  filter: RowFilter,
+  total: number,
+  back: number,
+): FlowNode[] {
   const spec = FLOWS[kind];
   const level = spec.levels[depth];
   if (!level) return [];
@@ -68,7 +79,7 @@ function tree(m: Model, kind: FlowKind, p: Period, rows: LedgerRow[], depth: num
     let kids: FlowNode[] | undefined;
     const children = (): FlowNode[] => {
       if (!kids) {
-        const c = tree(m, kind, p, list, depth + 1, f, amount);
+        const c = tree(m, kind, p, list, depth + 1, f, amount, back);
         // A single unnamed child repeats its parent; leave it out.
         kids = c.length === 1 && c[0]!.label === "" ? c[0]!.children : c;
       }
@@ -86,6 +97,7 @@ function tree(m: Model, kind: FlowKind, p: Period, rows: LedgerRow[], depth: num
       avg12LastYear: a12 === null || ch === null ? null : a12 - ch,
       change12: ch,
       inactive,
+      inactiveLastYear: m.rowsIn(shiftPeriod(p, -back), { ...spec.base, ...f }).length === 0,
       get children() {
         return children();
       },
@@ -94,10 +106,11 @@ function tree(m: Model, kind: FlowKind, p: Period, rows: LedgerRow[], depth: num
   return nodes.sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label));
 }
 
-export function flowTree(m: Model, kind: FlowKind, p: Period): FlowNode[] {
+/** `back`: how many months earlier the comparison period lies (12 = the year before). */
+export function flowTree(m: Model, kind: FlowKind, p: Period, back = 12): FlowNode[] {
   const spec = FLOWS[kind];
   const all = m.rows.filter((r) => matches(r, spec.base));
-  return tree(m, kind, p, all, 0, {}, spec.measure(m, p));
+  return tree(m, kind, p, all, 0, {}, spec.measure(m, p), back);
 }
 
 export function flowTotals(m: Model, kind: FlowKind, p: Period): FlowTotals {

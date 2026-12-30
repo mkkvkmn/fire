@@ -24,6 +24,15 @@ export function monthsBetween(from: string, to: string): string[] {
   return out;
 }
 
+/**
+ * How many months back the "earlier" comparison of a period lies: whole years, so the months keep
+ * their season, and as many as the period is long, so the two periods never overlap. Up to 12
+ * months compare with the year before, 13 to 24 months with two years before.
+ */
+export function monthsBack(p: Period): number {
+  return 12 * Math.max(1, Math.ceil(monthsBetween(p.from, p.to).length / 12));
+}
+
 export function shiftPeriod(p: Period, months: number): Period {
   return { from: addMonths(p.from, months), to: addMonths(p.to, months) };
 }

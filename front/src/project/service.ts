@@ -3,10 +3,14 @@
 import { categorizeRow, compileRules, type CompiledRule } from "../engine/categorize";
 import { decisionKey, findDuplicateGroups, findPossibleDuplicates, isCandidatePair, type DuplicateCandidate } from "../engine/duplicates";
 import { diffLedger, type LedgerDiff } from "../engine/diff";
-import { inMonths, isLocked, mergeLocked } from "../engine/lock";
+import { applyHeld, heldGroup, heldGroups, holdDifferences, isLocked, mergeLocked, releaseHeld } from "../engine/lock";
+import { ledgerRowId } from "../engine/ids";
 import { processRows, type PipelineConfig, type PipelineResult } from "../engine/pipeline";
-import { readSourceRows, readTable, type RowProblem } from "../engine/read";
-import type { Fix, LedgerRow, Rule, SourceProfile, SourceRow } from "../engine/types";
+import { readSourceRows, readTable, tableRecords, type RowProblem } from "../engine/read";
+import { matchProfile, missingColumns, normalizeRow } from "../engine/profiles";
+import { applyFix } from "../engine/fix";
+import { withTargetId } from "../engine/targets";
+import type { Fix, LedgerRow, NormalizedFields, Rule, SourceProfile, SourceRow } from "../engine/types";
 import type { Project } from "../storage/project";
 import { syncCategories } from "./categories";
 
@@ -29,6 +33,102 @@ export function saveProfile(project: Project, profile: SourceProfile): void {
   if (i >= 0) list[i] = profile;
   else list.push(profile);
   project.setProfiles(list);
+}
+
+/**
+ * The profile saved for a file is the one chosen for the next file of that kind too: a file takes the
+ * first profile that matches its name (matchProfile), so this one moves ahead of the others that match.
+ * The order of the rest does not change, and nothing moves when its own pattern does not match.
+ */
+export function preferProfile(project: Project, profileId: string, fileName: string): void {
+  const list = project.getProfiles();
+  const at = list.findIndex((p) => p.id === profileId);
+  const mine = list[at];
+  if (!mine || !matchProfile(fileName, [mine])) return;
+  const first = list.indexOf(matchProfile(fileName, list)!);
+  if (first === at) return;
+  list.splice(at, 1);
+  list.splice(first, 0, mine);
+  project.setProfiles(list);
+}
+
+/** What moving a profile's imported files to another profile would do. */
+export interface ProfileMoveCheck {
+  files: number;
+  rows: number;
+  /**
+   * The first thing the target profile reads differently, null when every row stays the same.
+   * `field` "read": the target does not read the file, or does not find a stored row in it.
+   */
+  differs: { file: string; field: "read" | keyof NormalizedFields; from: string; to: string } | null;
+}
+
+const FIELDS: (keyof NormalizedFields)[] = ["date", "account", "description", "info", "amount"];
+
+/**
+ * Checks that the imported files of one profile can move to another with no change to any row: the
+ * target reads each file, finds every stored row in it, and gives each row the same date, account,
+ * description, info and amount. The account is part of a row's id, so the ids stay too.
+ */
+export function checkProfileMove(project: Project, fromId: string, toId: string): ProfileMoveCheck {
+  const profiles = project.getProfiles();
+  const from = profiles.find((p) => p.id === fromId);
+  const to = profiles.find((p) => p.id === toId);
+  const files = project.getSourceFiles().filter((f) => f.profileId === fromId);
+  const out: ProfileMoveCheck = { files: files.length, rows: 0, differs: null };
+  if (!from || !to || fromId === toId) return { ...out, differs: { file: "", field: "read", from: "", to: "" } };
+  const key = (columns: Record<string, string>) =>
+    JSON.stringify(
+      Object.keys(columns)
+        .sort()
+        .map((k) => [k, columns[k] ?? ""]),
+    );
+  for (const f of files) {
+    const stored = project.getRawColumns(f.id);
+    out.rows += stored.length;
+    if (out.differs) continue;
+    const unread = { file: f.name, field: "read" as const, from: "", to: "" };
+    let inFile: Set<string>;
+    try {
+      const bytes = project.getSourceFileBytes(f.id);
+      if (!bytes) throw new Error("no bytes");
+      const table = readTable(f.name, bytes, to);
+      if (missingColumns(table.headers, to).length > 0) throw new Error("missing columns");
+      inFile = new Set(tableRecords(table).map(key));
+    } catch {
+      out.differs = unread;
+      continue;
+    }
+    for (const columns of stored) {
+      if (!inFile.has(key(columns))) {
+        out.differs = unread;
+        break;
+      }
+      const a = normalizeRow(columns, from);
+      const b = normalizeRow(columns, to);
+      const field = FIELDS.find((k) => a[k] !== b[k]);
+      if (field) {
+        out.differs = { file: f.name, field, from: String(a[field] ?? ""), to: String(b[field] ?? "") };
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Moves the imported files of one profile to another and deletes the first profile. Only when no row
+ * changes (checkProfileMove): then the stored rows stay as they are and only their profile changes.
+ * Returns false, with nothing changed, when a row would change.
+ */
+export function moveProfileFiles(project: Project, fromId: string, toId: string): boolean {
+  if (checkProfileMove(project, fromId, toId).differs) return false;
+  project.transaction(() => {
+    for (const f of project.getSourceFiles()) if (f.profileId === fromId) project.setSourceFileProfile(f.id, toId);
+    project.setProfiles(project.getProfiles().filter((p) => p.id !== fromId));
+  });
+  rebuildLedger(project);
+  return true;
 }
 
 /** Reads a file with a profile and stores the file and its new rows. Does not rebuild the ledger. */
@@ -118,35 +218,52 @@ export interface LedgerUpdate {
   ledger: LedgerRow[];
   /** Computed rows in locked months that are not stored yet. */
   late: LedgerRow[];
+  /** The held rows that still wait (see `ProjectSettings.held`). */
+  held: Record<string, string>;
 }
 
 /** Computes the ledger the project would have now, honouring the lock. Stores nothing. */
 export function computeLedger(
   project: Project,
-  opts: { draft?: SettingsDraft; lockedThrough?: string; accept?: ReadonlySet<string>; rows?: SourceRow[] } = {},
+  opts: {
+    draft?: SettingsDraft;
+    accept?: ReadonlySet<string>;
+    rows?: SourceRow[];
+    /** The held rows to keep as stored; `{}` computes every open row. Default: the project's. */
+    held?: Readonly<Record<string, string>>;
+    /** The stored ledger to start from, when a save changes its rows too. Default: the project's. */
+    stored?: LedgerRow[];
+  } = {},
 ): LedgerUpdate {
   const result = processProject(project, opts.rows, opts.draft);
-  const lockedThrough = opts.lockedThrough ?? project.getSettings().lockedThrough;
-  const merged = mergeLocked(project.getLedger(), result.ledger, lockedThrough, {
+  const { lockedThrough, held } = project.getSettings();
+  const stored = opts.stored ?? project.getLedger();
+  const merged = mergeLocked(stored, result.ledger, lockedThrough, {
     accept: opts.accept,
     ignore: ignoredLateTxIds(project),
   });
-  return { result, ...merged };
+  const kept = applyHeld(stored, merged.ledger, result.ledger, opts.held ?? held, lockedThrough);
+  return { result, ledger: kept.ledger, late: merged.late, held: kept.held };
 }
 
 /**
  * Updates the open months of the stored ledger. Locked months stay as they are. Every save of rules,
- * fixes and targets comes here, so a new name in them joins the category list here.
+ * fixes and targets comes here, so a new name in them joins the category list here. `stored` is the
+ * stored ledger with the save's own change in its rows (saveDraft): then locked months take that too.
  */
-export function rebuildLedger(project: Project): PipelineResult {
-  const update = computeLedger(project);
-  // only the open months change: writing the locked ones again as they are costs seconds at 100k rows
+export function rebuildLedger(project: Project, stored?: LedgerRow[]): PipelineResult {
+  const before = project.getLedger();
+  const update = computeLedger(project, { stored });
+  // only the months that change: writing the locked ones again as they are is slow with many rows
   const lockedThrough = project.getSettings().lockedThrough;
-  const open = lockedThrough
-    ? new Set([...project.getLedger(), ...update.ledger].map((r) => r.month).filter((m) => !isLocked(m, lockedThrough)))
+  const months = lockedThrough
+    ? new Set([...before, ...update.ledger].map((r) => r.month).filter((m) => !isLocked(m, lockedThrough)))
     : undefined;
+  if (stored) before.forEach((r, i) => stored[i] !== r && months?.add(r.month));
   project.transaction(() => {
-    project.replaceLedger(update.ledger, open);
+    project.replaceLedger(update.ledger, months);
+    // a held row that a save changed has its new values now: it waits no more
+    if (Object.keys(update.held).length !== Object.keys(project.getSettings().held).length) project.setSettings({ held: update.held });
     syncCategories(project);
   });
   return update.result;
@@ -157,54 +274,65 @@ export function previewDraft(project: Project, draft: SettingsDraft): LedgerDiff
   return diffLedger(project.getLedger(), computeLedger(project, { draft }).ledger);
 }
 
-/** Saves a settings draft and updates the open months. */
-export function saveDraft(project: Project, draft: SettingsDraft): void {
+/**
+ * Saves a settings draft and updates the open months. A save that shows no preview gives `edit`: what
+ * it changes in a stored row. Then a waiting row gets that change only, and the rest of its
+ * difference goes on waiting. Without `edit`, a waiting row that the draft changes is freed.
+ */
+export function saveDraft(project: Project, draft: SettingsDraft, edit?: (r: LedgerRow) => LedgerRow): void {
   project.transaction(() => {
+    const held = project.getSettings().held;
+    const stored = edit && project.getLedger().map(edit);
+    const waiting = new Set<string>();
+    if (edit && Object.keys(held).length > 0) {
+      // a rename gives a target row another id, so its group is taken after the edit
+      for (const r of [...project.getLedger(), ...processProject(project).ledger]) {
+        if (Object.hasOwn(held, r.rowId)) waiting.add(heldGroup(edit(r)));
+      }
+    }
     if (draft.rules) project.setRules(draft.rules);
     if (draft.splits) project.setSplits(draft.splits);
     if (draft.fixes) project.setFixes(draft.fixes);
     if (draft.targets) project.setTargets(draft.targets);
     if (draft.defaultOwner !== undefined) project.setSettings({ defaultOwner: draft.defaultOwner });
     if (draft.accountOwners !== undefined) project.setSettings({ accountOwners: draft.accountOwners });
-    rebuildLedger(project);
+    if (stored && waiting.size > 0) project.setSettings({ held: holdDifferences(stored, processProject(project).ledger, waiting) });
+    rebuildLedger(project, stored);
   });
-}
-
-/** What moving the lock to `month` would change ("" unlocks everything). */
-export function previewLock(project: Project, month: string): LedgerDiff {
-  return diffLedger(project.getLedger(), computeLedger(project, { lockedThrough: month }).ledger);
-}
-
-/** Moves the lock. Months that become open are brought up to date with the current settings. */
-export function setLock(project: Project, month: string): void {
-  project.transaction(() => {
-    project.setSettings({ lockedThrough: month });
-    rebuildLedger(project);
-  });
-}
-
-export interface RefreshPlan {
-  from: string;
-  to: string;
-  /** The ledger after the refresh. */
-  ledger: LedgerRow[];
-  diff: LedgerDiff;
 }
 
 /**
- * Full refresh (from and to "") or a refresh of months `[from, to]`: re-runs the whole pipeline from
- * the stored source rows and replaces those months, locked or not. Late rows in the range are added.
+ * Moves the lock, and changes no row. A month that opens keeps its rows: the rows that the current
+ * settings would change are held, until `recalcOpen` (after a review). A month that is locked keeps
+ * its rows as they are, the held ones too.
  */
-export function planRefresh(project: Project, from = "", to = ""): RefreshPlan {
-  const stored = project.getLedger();
-  const computed = processProject(project).ledger;
-  const ledger =
-    from === "" && to === "" ? computed : [...stored.filter((r) => inMonths([r], from, to).length === 0), ...inMonths(computed, from, to)];
-  return { from, to, ledger, diff: diffLedger(stored, ledger) };
+export function setLock(project: Project, month: string): void {
+  const before = project.getSettings();
+  const opens = before.lockedThrough !== "" && (month === "" || month < before.lockedThrough);
+  let held = before.held;
+  if (opens) {
+    const stored = project.getLedger();
+    const computed = processProject(project).ledger;
+    const opened = [...stored, ...computed].filter((r) => isLocked(r.month, before.lockedThrough) && !isLocked(r.month, month));
+    held = { ...held, ...holdDifferences(stored, computed, new Set(opened.map(heldGroup))) };
+  }
+  project.transaction(() => {
+    project.setSettings({ lockedThrough: month, held });
+    rebuildLedger(project);
+  });
 }
 
-export function applyRefresh(project: Project, plan: RefreshPlan): void {
-  project.replaceLedger(plan.ledger);
+/** What `recalcOpen` would change: the open months' rows that differ from what the current settings give. */
+export function previewRecalc(project: Project): LedgerDiff {
+  return diffLedger(project.getLedger(), computeLedger(project, { held: {} }).ledger);
+}
+
+/** Brings every row of the open months up to date with the current settings: no row waits after it. */
+export function recalcOpen(project: Project): void {
+  project.transaction(() => {
+    project.setSettings({ held: {} });
+    rebuildLedger(project);
+  });
 }
 
 /** Adds late rows of these transactions to their locked months. */
@@ -242,7 +370,8 @@ export interface ProfileUpdate {
 /**
  * Saves an edited profile. Mapping changes only re-derive fields from the stored columns. When read
  * options change, the files of this profile are re-read from their stored bytes (their rows, and
- * so their ids, may change), then the ledger is rebuilt.
+ * so their ids, may change), then the ledger is rebuilt. The save shows no preview, so after a mapping
+ * change a row that waited goes on waiting, now for this change too.
  */
 export function updateProfile(project: Project, profile: SourceProfile): ProfileUpdate {
   const before = project.getProfiles().find((p) => p.id === profile.id);
@@ -261,6 +390,9 @@ export function updateProfile(project: Project, profile: SourceProfile): Profile
         project.addRawRows(f.id, rows);
         reread++;
       }
+    } else {
+      const waiting = heldGroups(project.getSettings().held);
+      if (waiting.size > 0) project.setSettings({ held: holdDifferences(project.getLedger(), processProject(project).ledger, waiting) });
     }
   });
   const result = rebuildLedger(project);
@@ -272,6 +404,8 @@ export interface ReviewData {
   uncategorized: SourceRow[];
   /** Source rows dated in a locked month that the stored ledger does not have yet. */
   late: SourceRow[];
+  /** The ledger rows those source rows would give: what each one is categorised as. */
+  lateLedger: LedgerRow[];
   invalid: SourceRow[];
   duplicateGroups: SourceRow[][];
   failedFixes: Fix[];
@@ -283,9 +417,19 @@ export function reviewData(project: Project): ReviewData {
   const lockedThrough = project.getSettings().lockedThrough;
   const decided = new Set(project.getDuplicateDecisions().keys());
   const lateTx = new Set(late.map((r) => r.txId));
+  // a row that waits after its month was opened keeps its stored classification: it is not
+  // uncategorised until "Laske uudelleen" has put the current rules on it
+  const held = project.getSettings().held;
+  const keepsClass = new Set<string>();
+  if (Object.keys(held).length > 0) {
+    for (const r of project.getLedger()) if (r.class !== "" && Object.hasOwn(held, r.rowId)) keepsClass.add(r.txId);
+  }
   return {
-    uncategorized: result.uncategorized.filter((r) => !isLocked((r.fields.date ?? "").slice(0, 7), lockedThrough)),
+    uncategorized: result.uncategorized.filter(
+      (r) => !isLocked((r.fields.date ?? "").slice(0, 7), lockedThrough) && !keepsClass.has(r.txId),
+    ),
     late: rows.filter((r) => lateTx.has(r.txId)),
+    lateLedger: late,
     invalid: result.invalid,
     duplicateGroups: findDuplicateGroups(rows, decided),
     failedFixes: result.failedFixes,
@@ -294,6 +438,24 @@ export function reviewData(project: Project): ReviewData {
 
 export function reviewCount(d: ReviewData): number {
   return d.uncategorized.length + d.late.length + d.invalid.length + d.duplicateGroups.length + d.failedFixes.length;
+}
+
+/** Lets the rows of these transactions wait no more: the user has decided about them. */
+export function freeHeld(project: Project, txIds: Iterable<string>): void {
+  const held = project.getSettings().held;
+  const next = releaseHeld(held, new Set(txIds));
+  if (Object.keys(next).length !== Object.keys(held).length) project.setSettings({ held: next });
+}
+
+/** The transactions with a stored row in a locked month. A profile edit can date their source row in an open one. */
+function lockedTxIds(project: Project): Set<string> {
+  const lockedThrough = project.getSettings().lockedThrough;
+  return new Set(
+    project
+      .getLedger()
+      .filter((r) => r.txId !== "" && isLocked(r.month, lockedThrough))
+      .map((r) => r.txId),
+  );
 }
 
 /** Appends a rule (or replaces one with the same id) and rebuilds the ledger. */
@@ -312,8 +474,10 @@ export function addRule(project: Project, rule: Rule): void {
  * dropped duplicates, but no longer show as rows to check.
  */
 export function dropInvalid(project: Project, txIds: Iterable<string>): void {
+  const ids = [...txIds];
   project.transaction(() => {
-    for (const tx of txIds) project.setDuplicateDecision(`invalid:${tx}`, `drop:${tx}`);
+    for (const tx of ids) project.setDuplicateDecision(`invalid:${tx}`, `drop:${tx}`);
+    freeHeld(project, ids);
   });
   rebuildLedger(project);
 }
@@ -355,8 +519,9 @@ const DELETED_PREFIX = "deleted:";
  */
 export function deleteTransaction(project: Project, txId: string): boolean {
   const month = (project.getSourceRows().find((r) => r.txId === txId)?.fields.date ?? "").slice(0, 7);
-  if (isLocked(month, project.getSettings().lockedThrough)) return false;
+  if (isLocked(month, project.getSettings().lockedThrough) || lockedTxIds(project).has(txId)) return false;
   project.setDuplicateDecision(DELETED_PREFIX + txId, `drop:${txId}`);
+  freeHeld(project, [txId]);
   rebuildLedger(project);
   return true;
 }
@@ -389,6 +554,7 @@ export function decideDuplicates(project: Project, group: SourceRow[], drop: Rea
         project.setDuplicateDecision(decisionKey(a.txId, b.txId), dropped ? `drop:${dropped}` : "keep");
       }
     }
+    freeHeld(project, drop);
   });
   rebuildLedger(project);
 }
@@ -409,6 +575,10 @@ export interface FixValues {
   category: string;
   subCategory: string;
 }
+
+/** The fields of a fix that are text. */
+const TEXT_FIELDS = ["date", "description", "info", "class", "category", "subCategory"] as const;
+const CLASS_FIELDS = ["class", "category", "subCategory"] as const;
 
 /** A transaction's values before any fix: the source fields and the class its rules give. */
 export function originalValues(row: SourceRow, rules: CompiledRule[]): FixValues {
@@ -438,7 +608,7 @@ export function compiledRules(project: Project): CompiledRule[] {
  */
 export function fixFromValues(id: string, txId: string, original: FixValues, wanted: FixValues, owner?: string): Fix | null {
   const fix: Fix = { id, txId, ...(owner ? { owner } : {}) };
-  for (const k of ["date", "description", "info", "class", "category", "subCategory"] as const) {
+  for (const k of TEXT_FIELDS) {
     const v = wanted[k].trim();
     const o = original[k].trim();
     const same = k === "description" || k === "info" ? v === o : v.toLowerCase() === o.toLowerCase();
@@ -454,6 +624,57 @@ export function fixFromValues(id: string, txId: string, original: FixValues, wan
   return Object.keys(fix).length > (owner ? 3 : 2) ? fix : null;
 }
 
+/** True when the transaction has a row that waits for the review of "Laske uudelleen". */
+export function isWaiting(project: Project, txId: string): boolean {
+  return heldGroups(project.getSettings().held).has(txId);
+}
+
+/**
+ * True when a fix can set the row's amount. A fix gives its amount to every member's row, so not when
+ * the row is shared, nor when it waits for a split: accepting that would give each member the whole amount.
+ */
+export function canFixAmount(project: Project, row: LedgerRow): boolean {
+  if (row.split) return false;
+  if (!isWaiting(project, row.txId)) return true;
+  const source = project.getSourceRows().filter((r) => r.txId === row.txId);
+  return !processProject(project, source).ledger.some((r) => r.txId === row.txId && r.split);
+}
+
+/**
+ * The fix of a waiting transaction: its old fix, and the fields where `wanted` differs from the
+ * stored row. A field the user did not change is not in it: it keeps waiting, so neither this fix
+ * nor its removal changes it without a review. The class, category and subcategory go together, so
+ * a later review cannot pair the new category with another class. `set`: fields the user gave a value,
+ * kept also when the stored row has the same. An empty field takes the old fix's value away.
+ */
+export function fixOnWaiting(
+  id: string,
+  row: LedgerRow,
+  old: Fix | undefined,
+  wanted: FixValues,
+  set: readonly (typeof TEXT_FIELDS)[number][] = [],
+): Fix | null {
+  const base: Fix = { ...(old ?? { id, txId: row.txId }) };
+  for (const k of TEXT_FIELDS) if (wanted[k].trim() === "") delete base[k];
+  const edits = fixFromValues(base.id, row.txId, row, wanted, base.owner);
+  const fix: Fix = { ...base, ...edits };
+  const reclassified = edits !== null && CLASS_FIELDS.some((k) => edits[k] !== undefined);
+  for (const k of [...set, ...(reclassified ? CLASS_FIELDS : [])]) if (wanted[k].trim() !== "") fix[k] = wanted[k].trim();
+  return Object.keys(fix).length > (fix.owner ? 3 : 2) ? fix : null;
+}
+
+/** A stored row after its transaction's fix changed: what the old fix set is as in the source, then the new fix applies. */
+function refixedRow(r: LedgerRow, old: Fix | undefined, fix: Fix | null, original: FixValues): LedgerRow {
+  const owner = (fix ?? old)?.owner;
+  if (owner && owner !== r.owner) return r;
+  // the rule of a waiting row is not known without its fix
+  const row = { ...r, ruleId: "" };
+  for (const k of TEXT_FIELDS) if (old?.[k] !== undefined) row[k] = original[k];
+  if (old?.amount !== undefined) row.amount = (original.amount ?? 0) * r.share;
+  row.month = row.date.slice(0, 7);
+  return fix ? applyFix(row, fix) : row;
+}
+
 /** The next free numeric fix id. */
 export function nextFixId(fixes: Fix[]): string {
   return String(fixes.reduce((m, f) => (/^\d+$/.test(f.id) ? Math.max(m, Number(f.id)) : m), 0) + 1);
@@ -462,7 +683,8 @@ export function nextFixId(fixes: Fix[]): string {
 /**
  * Sets the field fix of one transaction (replacing its old one in place), or removes it when
  * `fix` is null; then updates the open months. A split fix of the transaction stays. Returns the
- * ids that touch a locked month; then nothing is saved.
+ * ids that touch a locked month; then nothing is saved. A waiting row gets this change and goes on
+ * waiting for the rest.
  */
 export function setTransactionFix(project: Project, txId: string, fix: Fix | null): string[] {
   const list = project.getFixes();
@@ -471,20 +693,117 @@ export function setTransactionFix(project: Project, txId: string, fix: Fix | nul
   if (fix) next.splice(i >= 0 ? i : next.length, 0, fix);
   const locked = lockedFixChanges(project, next);
   if (locked.length) return locked;
-  saveDraft(project, { fixes: next });
+  const row = project.getSourceRows().find((r) => r.txId === txId);
+  const original = row && originalValues(row, compiledRules(project));
+  saveDraft(project, { fixes: next }, (r) => (r.txId === txId && original ? refixedRow(r, list[i], fix, original) : r));
   return [];
+}
+
+/** What a bulk edit sets on each chosen transaction; a field left out stays as it is. */
+export interface BulkChange {
+  description?: string;
+  /** With a class, the category and subcategory are set too. */
+  class?: string;
+  category?: string;
+  subCategory?: string;
+}
+
+export interface BulkResult {
+  changed: number;
+  /** Left as they are: in a locked month. */
+  locked: number;
+  /** Left as they are: with a split fix, or with no source row. */
+  other: number;
+  /**
+   * The subcategories that stayed on changed rows when a new class and category came without one: a
+   * fix cannot blank a field, so the row keeps the one it had.
+   */
+  keptSubCategories: string[];
+}
+
+/**
+ * Sets the same values on many transactions, as one field fix each (a transaction's old field fix
+ * is kept and gets the new values). A field left out stays as the row has it, also on a waiting row.
+ * Saves once.
+ */
+export function bulkFix(project: Project, txIds: readonly string[], change: BulkChange): BulkResult {
+  const lockedThrough = project.getSettings().lockedThrough;
+  const wantedIds = new Set(txIds);
+  const rows = new Map(
+    project
+      .getSourceRows()
+      .filter((r) => wantedIds.has(r.txId))
+      .map((r) => [r.txId, r]),
+  );
+  const rules = compiledRules(project);
+  const lockedTx = lockedTxIds(project);
+  const waiting = heldGroups(project.getSettings().held);
+  const storedRow = new Map<string, LedgerRow>();
+  for (const r of project.getLedger()) if (waiting.has(r.txId) && !storedRow.has(r.txId)) storedRow.set(r.txId, r);
+  const set = [...(change.description ? (["description"] as const) : []), ...(change.class ? CLASS_FIELDS : [])];
+  const next = [...project.getFixes()];
+  const edits = new Map<string, (r: LedgerRow) => LedgerRow>();
+  let locked = 0;
+  let other = 0;
+  for (const txId of wantedIds) {
+    const row = rows.get(txId);
+    const i = next.findIndex((f) => f.txId === txId && !f.parts);
+    const old = i >= 0 ? next[i] : undefined;
+    const month = (old?.date ?? row?.fields.date ?? "").slice(0, 7);
+    if (!row || next.some((f) => f.txId === txId && f.parts)) {
+      other++;
+      continue;
+    }
+    if (isLocked(month, lockedThrough) || isLocked((row.fields.date ?? "").slice(0, 7), lockedThrough) || lockedTx.has(txId)) {
+      locked++;
+      continue;
+    }
+    const orig = originalValues(row, rules);
+    const stored = storedRow.get(txId);
+    const now: FixValues = stored
+      ? { ...stored, amount: undefined }
+      : {
+          date: old?.date ?? orig.date,
+          description: old?.description ?? orig.description,
+          info: old?.info ?? orig.info,
+          amount: old?.amount,
+          class: old?.class ?? orig.class,
+          category: old?.category ?? orig.category,
+          subCategory: old?.subCategory ?? orig.subCategory,
+        };
+    const wanted: FixValues = {
+      ...now,
+      ...(change.description ? { description: change.description } : {}),
+      ...(change.class ? { class: change.class, category: change.category ?? "", subCategory: change.subCategory ?? "" } : {}),
+    };
+    const id = old?.id ?? nextFixId(next);
+    const fix = stored ? fixOnWaiting(id, stored, old, wanted, set) : fixFromValues(id, txId, orig, wanted, old?.owner);
+    if (JSON.stringify(fix) === JSON.stringify(old ?? null)) continue;
+    if (i >= 0) next.splice(i, 1, ...(fix ? [fix] : []));
+    else if (fix) next.push(fix);
+    edits.set(txId, (r) => refixedRow(r, old, fix, orig));
+  }
+  if (edits.size > 0) saveDraft(project, { fixes: next }, (r) => edits.get(r.txId)?.(r) ?? r);
+  const kept = new Set<string>();
+  if (change.class && !change.subCategory) {
+    for (const r of project.getLedger()) if (r.subCategory && edits.has(r.txId)) kept.add(r.subCategory);
+  }
+  return { changed: edits.size, locked, other, keptSubCategories: [...kept].sort((a, b) => a.localeCompare(b)) };
 }
 
 /**
  * Ids of fixes in the draft that are new, changed or removed and touch a locked month (through
- * their transaction's date or the date they set). Those need the month unlocked first.
+ * their transaction's date, its stored row or the date they set). Those need the month unlocked first.
  */
 export function lockedFixChanges(project: Project, draft: Fix[]): string[] {
   const lockedThrough = project.getSettings().lockedThrough;
   if (lockedThrough === "") return [];
   const txMonth = new Map(project.getSourceRows().map((r) => [r.txId, (r.fields.date ?? "").slice(0, 7)]));
+  const lockedTx = lockedTxIds(project);
   const touchesLock = (f: Fix) =>
-    isLocked(txMonth.get(f.txId) ?? "", lockedThrough) || (f.date !== undefined && isLocked(f.date.slice(0, 7), lockedThrough));
+    lockedTx.has(f.txId) ||
+    isLocked(txMonth.get(f.txId) ?? "", lockedThrough) ||
+    (f.date !== undefined && isLocked(f.date.slice(0, 7), lockedThrough));
   const before = new Map(project.getFixes().map((f) => [f.id, JSON.stringify(f)]));
   const after = new Map(draft.map((f) => [f.id, JSON.stringify(f)]));
   const out: string[] = [];
@@ -508,21 +827,43 @@ export function members(project: Project): string[] {
   return [...new Set(names.filter(Boolean))].sort((a, b) => (a === s.defaultOwner ? -1 : b === s.defaultOwner ? 1 : a.localeCompare(b)));
 }
 
-/** Renames a member in splits, targets, fixes and the default member, then updates the open months. */
+/** Makes a member the default one. Every account gets its owner of today first, so no row moves. */
+export function makeDefaultMember(project: Project, name: string): void {
+  project.transaction(() => {
+    ensureAccountOwners(project);
+    saveDraft(project, { defaultOwner: name });
+  });
+}
+
+/** Renames a member in splits, targets, fixes, the default member and the waiting rows, then updates the open months. */
 export function renameMember(project: Project, from: string, to: string): void {
   const name = to.trim();
   if (!name || name === from) return;
   const rn = (o: string) => (o === from ? name : o);
+  const lockedThrough = project.getSettings().lockedThrough;
   project.setSettings({ members: project.getSettings().members.map(rn) });
-  saveDraft(project, {
-    splits: project.getSplits().map((x) => ({ ...x, owner: rn(x.owner) })),
-    targets: project.getTargets().map((x) => ({ ...x, owner: rn(x.owner) })),
-    fixes: project.getFixes().map((f) => ({
-      ...f,
-      ...(f.owner === undefined ? {} : { owner: rn(f.owner) }),
-      ...(f.parts ? { parts: f.parts.map((p) => (p.owner === undefined ? p : { ...p, owner: rn(p.owner) })) } : {}),
-    })),
-    defaultOwner: rn(project.getSettings().defaultOwner),
-    accountOwners: Object.fromEntries(Object.entries(project.getSettings().accountOwners).map(([a, o]) => [a, rn(o)])),
-  });
+  saveDraft(
+    project,
+    {
+      splits: project.getSplits().map((x) => ({ ...x, owner: rn(x.owner) })),
+      targets: project.getTargets().map((x) => ({ ...x, owner: rn(x.owner) })),
+      fixes: project.getFixes().map((f) => ({
+        ...f,
+        ...(f.owner === undefined ? {} : { owner: rn(f.owner) }),
+        ...(f.parts ? { parts: f.parts.map((p) => (p.owner === undefined ? p : { ...p, owner: rn(p.owner) })) } : {}),
+      })),
+      defaultOwner: rn(project.getSettings().defaultOwner),
+      accountOwners: Object.fromEntries(Object.entries(project.getSettings().accountOwners).map(([a, o]) => [a, rn(o)])),
+    },
+    (r) => (isLocked(r.month, lockedThrough) ? r : withOwner(r, from, name)),
+  );
+}
+
+/** A ledger row whose member is renamed, with the row id the new name gives it (ledgerRowId, targetRowId). */
+function withOwner(r: LedgerRow, from: string, name: string): LedgerRow {
+  const id = ledgerRowId(r.txId, from, true);
+  const rowId = r.rowId === id || r.rowId.startsWith(`${id}#`) ? ledgerRowId(r.txId, name, true) + r.rowId.slice(id.length) : r.rowId;
+  if (r.owner !== from) return rowId === r.rowId ? r : { ...r, rowId };
+  const out = { ...r, rowId, owner: name };
+  return r.rowType === "Target" ? withTargetId(out) : out;
 }

@@ -1,9 +1,9 @@
-// File profile editor (Tuonti > Tiedostot > Muokkaa): the file as is with a role chosen on each
-// column, the rows as they will be read (with a check), then the profile's name. The file's format
+// File profile editor (Tuonti > Tiedostot > Muokkaa): which profile and what it is called, the file
+// as is with a role chosen on each column, and the rows as they will be read. The file's format
 // (separator, encoding, date and number format) is folded into one line: it is detected, and opens
 // by itself only when rows cannot be read. Who owns an account is chosen in Tarkistukset (new
 // accounts) and Asetukset › Tilit, not here.
-import { DATE_FORMATS, guessProfile } from "../../engine/guess";
+import { DATE_FORMATS, guessProfile, patternFromFileName } from "../../engine/guess";
 import { PRESETS } from "../../engine/presets";
 import { PREPROCESSORS } from "../../engine/preprocessors";
 import { PRE_WHAT } from "../../ui/preprocessors";
@@ -54,31 +54,48 @@ export class ProfileEditor {
   private table: Table | null = null;
   private error = "";
   private readonly sheets: string[];
-  /** Profile the editor started from ("" for a new one). */
-  readonly existingId: string;
+  /** The saved profile picked from the list ("" while a new profile is made). */
+  private picked: string;
+  /** The ready-made templates whose columns the file has: a new profile can start from one. */
+  readonly templates: SourceProfile[];
+  /** What the new profile started from: a template's id, or "" for a guess from the file. */
+  private start = "";
 
   constructor(
     private readonly project: Project,
     readonly fileName: string,
     private readonly bytes: Uint8Array,
     profileId: string,
+    /** Editing one stored profile (no profile list: Save always writes to that profile). */
+    private readonly stored = false,
   ) {
     this.sheets = isXlsxName(fileName) ? safeSheets(bytes) : [];
     const existing = project.getProfiles().find((p) => p.id === profileId);
-    this.existingId = existing?.id ?? "";
+    this.picked = existing?.id ?? "";
+    // A template is offered by the file's columns, not by its name: two banks can name their files
+    // alike, and a file can have any name.
+    this.templates = stored ? [] : PRESETS.filter((p) => fits(fileName, bytes, p));
     if (existing) {
       this.draft = structuredClone(existing);
     } else {
-      // A ready-made profile matched by name is used only when the file has its columns: two banks
-      // can name their files alike.
-      const preset = matchProfile(fileName, PRESETS);
-      const draft = draftProfile(fileName, bytes);
-      this.draft = preset && fits(fileName, bytes, preset) ? { ...structuredClone(preset), id: draft.id } : draft;
+      // of several that fit, the one that also has the file's name
+      const ready = matchProfile(fileName, this.templates) ?? this.templates[0];
+      this.draft = this.newDraft(ready);
+      this.start = ready?.id ?? "";
     }
     this.load();
   }
 
+  /**
+   * A stored profile with no imported file: there is nothing to read, so only what needs no file
+   * can be changed (name, file name pattern, account name).
+   */
+  private get noFile(): boolean {
+    return this.stored && this.fileName === "";
+  }
+
   private load(): void {
+    if (this.noFile) return;
     try {
       this.table = readTable(this.fileName, this.bytes, this.draft);
       this.error = "";
@@ -88,16 +105,71 @@ export class ProfileEditor {
     }
   }
 
-  /** Starts from another profile: an existing one, a ready-made one, or a fresh guess. */
+  /** Takes a saved profile (its id), or starts a new one: from a template (its id) or a guess (""). */
   use(choice: string): void {
-    const id = this.draft.id;
     const own = this.project.getProfiles().find((p) => p.id === choice);
-    const preset = PRESETS.find((p) => p.id === choice);
-    if (own) this.draft = structuredClone(own);
-    else if (preset) this.draft = { ...structuredClone(preset), id };
-    else this.draft = { ...draftProfile(this.fileName, this.bytes), id };
+    const template = this.templates.find((p) => p.id === choice);
+    this.draft = own ? structuredClone(own) : this.newDraft(template);
+    this.picked = own ? choice : "";
+    if (!own) this.start = template?.id ?? "";
     this.customDate = false;
     this.load();
+  }
+
+  /** "Uusi profiili" or "Tallennettu profiili": the saved one is the profile that knows the file's name, else the first. */
+  setMode(mode: "new" | "saved"): void {
+    if (mode === this.mode) return;
+    const saved = this.project.getProfiles();
+    this.use(mode === "new" ? this.start : ((matchProfile(this.fileName, saved) ?? saved[0])?.id ?? ""));
+  }
+
+  get mode(): "new" | "saved" {
+    return this.picked ? "saved" : "new";
+  }
+
+  /** True when the profile's file name pattern recognises the open file. */
+  recognises(): boolean {
+    return matchProfile(this.fileName, [this.draft]) !== undefined;
+  }
+
+  /** Under the file name pattern: whether it recognises the open file, so the rule can be checked on the page. */
+  patternNote(): string {
+    if (this.noFile) return "";
+    return t(this.recognises() ? "patternHint" : "patternMisses");
+  }
+
+  /** Adds the open file's name to what a saved profile recognises, beside what it recognised before. */
+  addPattern(): void {
+    const mine = patternFromFileName(this.fileName);
+    this.draft.filePattern = this.draft.filePattern ? `${this.draft.filePattern}|${mine}` : mine;
+  }
+
+  /**
+   * A profile not saved yet, from a ready-made one or guessed from the file. Its id is new (saving
+   * it never overwrites a saved profile) and so is its name: "bank", "bank 2", ...
+   */
+  private newDraft(preset?: SourceProfile): SourceProfile {
+    const guessed = draftProfile(this.fileName, this.bytes);
+    // a template gives the columns and the reading settings; the name and the file name pattern are
+    // the file's own, because a template is taken by the file's columns, not by its name
+    const draft = preset
+      ? {
+          ...structuredClone(preset),
+          id: guessed.id,
+          name: guessed.name,
+          filePattern: guessed.filePattern,
+          account: preset.accountColumn ? preset.account : guessed.name,
+        }
+      : guessed;
+    const taken = new Set(this.project.getProfiles().map((p) => p.name.trim()));
+    let name = draft.name;
+    for (let n = 2; taken.has(name.trim()); n++) name = `${draft.name} ${n}`;
+    return { ...draft, name };
+  }
+
+  /** The saved profile picked for the file, "" while a new one is made. */
+  get choice(): string {
+    return this.picked;
   }
 
   guess(): void {
@@ -170,14 +242,43 @@ export class ProfileEditor {
   /** Problems that block saving, or "" when the profile can be saved. */
   problem(): string {
     const d = this.draft;
+    if (this.noFile) return "";
     if (!this.table) return this.readFailed();
     const missing = missingColumns(this.table.headers, d);
     if (missing.length) return fmt("colsMissing", { cols: missing.join(", ") });
-    if (!d.name.trim()) return t("needProfileName");
     if (!d.columns.date) return t("needDateColumn");
     if (d.sign.kind === "debitCredit" ? !d.sign.debit || !d.sign.credit : !d.columns.amount) return t("needAmountColumn");
     if (d.columns.description.length === 0) return t("needDescriptionColumn");
     return "";
+  }
+
+  /**
+   * What is wrong with the name or the file name pattern, shown at the field. Not part of problem():
+   * Save stays enabled, and pressing it takes the user to the field. Only a new or changed value is
+   * refused, so a saved profile that shares its name or has no pattern can still be edited.
+   */
+  fieldProblem(): { field: "name" | "filePattern"; text: string } | null {
+    const d = this.draft;
+    const saved = this.project.getProfiles();
+    const before = saved.find((p) => p.id === d.id);
+    const name = d.name.trim();
+    if (!name) return { field: "name", text: t("needProfileName") };
+    if (name !== before?.name.trim() && saved.some((p) => p.id !== d.id && p.name.trim() === name))
+      return { field: "name", text: fmt("profileNameTaken", { name }) };
+    if (!d.filePattern && before?.filePattern !== "") return { field: "filePattern", text: t("needProfilePattern") };
+    return null;
+  }
+
+  /**
+   * For a new profile on a file that a saved one recognises: the new one takes its place
+   * (preferProfile in project/service.ts). "" when saving it would not.
+   */
+  replaceNote(): string {
+    const d = this.draft;
+    const saved = this.project.getProfiles();
+    if (this.stored || saved.some((p) => p.id === d.id) || !matchProfile(this.fileName, [d])) return "";
+    const old = matchProfile(this.fileName, saved);
+    return old ? fmt("profileReplaces", { name: old.name }) : "";
   }
 
   /** The reason beside the disabled Save: a file that cannot be read has its reason in the mapping card already. */
@@ -193,6 +294,32 @@ export class ProfileEditor {
     statusPill: string,
     back: { href: string; label: string } = { href: "#/import/files", label: t("backToFiles") },
   ): string {
+    if (this.noFile) {
+      const d = this.draft;
+      const account = d.accountColumn
+        ? ""
+        : html`<div class="name-fields">
+            <label class="field"
+              ><span>${t("fixedAccountName")}</span><input data-pf="accountName" value="${d.account}" /><small
+                >${t("accountFixedHint")}</small
+              ></label
+            >
+          </div>`;
+      return html` <div class="edit-head">
+          <a class="btn sm ghost" href="${back.href}">${raw(icon("arrowL"))}${back.label}</a>${raw(statusPill)}
+        </div>
+        <div class="edit-stack">
+          ${raw(this.identityCard())}
+          <section class="card identity">
+            ${raw(account)}
+            <p class="small muted">${raw(fmt("profileNoFile", { link: html`<a href="#/import/files">${t("importFilesLink")}</a>` }))}</p>
+          </section>
+        </div>
+        <div class="actions flow-next import-bar">
+          <a class="btn" href="${back.href}">${t("cancel")}</a><span class="grow"></span>
+          <button type="button" class="primary" data-imp="saveProfile">${t("saveProfile")}</button>
+        </div>`;
+    }
     return html` <div class="edit-head">
         <a class="btn sm ghost" href="${back.href}">${raw(icon("arrowL"))}${back.label}</a>
         <span class="mono">${this.fileName}</span>${raw(statusPill)}
@@ -207,9 +334,8 @@ export class ProfileEditor {
         </div>
       </section>
       <div class="edit-stack">
-        ${raw(this.mapCard())}
+        ${raw(this.identityCard())} ${raw(this.mapCard())}
         <section class="card flush" data-preview>${raw(this.previewCard(defaultOwner))}</section>
-        ${raw(this.nameCard())}
       </div>
       <div class="actions flow-next import-bar">
         <a class="btn" href="${back.href}">${t("cancel")}</a><span class="grow"></span>
@@ -278,7 +404,95 @@ export class ProfileEditor {
   }
 
   /**
-   * 1. The file as it is, with a choice on every column of what it is: the user recognises
+   * 1. Which profile. First the choice: a new profile or a saved one. A new one says what it starts
+   * from (a template whose columns the file has, or a guess) and has its name and file name pattern.
+   * A saved one is picked from a list and has nothing to fill. The editor of a stored profile has
+   * the fields only.
+   */
+  private identityCard(): string {
+    const d = this.draft;
+    const own = this.project.getProfiles();
+    const saved = !this.stored && this.mode === "saved";
+    const modeBtn = (mode: "new" | "saved", label: string) =>
+      html`<button
+        type="button"
+        class="${this.mode === mode ? "on" : ""}"
+        aria-pressed="${this.mode === mode}"
+        data-imp="profileMode"
+        data-mode="${mode}"
+      >
+        ${label}
+      </button>`;
+    // with no saved profile there is nothing to choose between
+    const modes =
+      this.stored || own.length === 0
+        ? ""
+        : html`<div class="seg" role="group" aria-label="${t("profileLabel")}">
+            ${raw(modeBtn("new", t("profileModeNew")))} ${raw(modeBtn("saved", t("profileModeSaved")))}
+          </div>`;
+    if (saved) {
+      const knows = this.recognises();
+      const list = select(
+        "use",
+        own.map((p) => [p.id, p.name] as [string, string]),
+        this.picked,
+        t("profileLabel"),
+      );
+      const line = knows
+        ? html`<small>${raw(fmt("patternOf", { pattern: html`<span class="mono">${d.filePattern}</span>` }))}</small>`
+        : html`<small>${t("patternMisses")}</small
+            ><button type="button" class="sm" data-imp="addPattern">${raw(icon("plus"))}${t("patternAdd")}</button>`;
+      return html`<section class="card identity">
+        <h3>${t("nameTitle")}</h3>
+        ${raw(modes)}
+        <div class="name-fields"><div class="field">${raw(list)}${raw(line)}</div></div>
+      </section>`;
+    }
+    const error = this.fieldProblem();
+    const errorOf = (field: "name" | "filePattern") => (error?.field === field ? error.text : "");
+    const note = this.replaceNote();
+    // how the new profile starts: a choice only when the file has a template's columns
+    const from = this.templates.find((p) => p.id === this.start);
+    const startOpts: [string, string][] = [
+      ...this.templates.map((p) => [p.id, fmt("templateProfile", { name: p.name })] as [string, string]),
+      ["", t("guessFromFile")],
+    ];
+    const startField = this.templates.length
+      ? html`<label class="field"
+          ><span>${t("profileStart")}</span>${raw(select("start", startOpts, this.start))}<small
+            >${t(from ? "startFromTemplate" : "startFromGuess")}</small
+          ></label
+        >`
+      : "";
+    // no template fits: nothing to choose, one line says where the columns came from
+    const startNote = this.stored || this.templates.length ? "" : html`<p class="small muted">${t("startFromGuess")}</p>`;
+    const fields = html`<div class="name-fields">
+      <label class="field"
+        ><span>${t("fieldName")}</span><input data-pf="name" value="${d.name}" spellcheck="false" /><small
+          class="req"
+          data-field-error="name"
+          ${raw(errorOf("name") ? "" : "hidden")}
+          >${errorOf("name")}</small
+        ></label
+      >
+      <label class="field"
+        ><span>${t("fieldPattern")}</span><input class="mono" data-pf="filePattern" value="${d.filePattern}" spellcheck="false" /><small
+          data-pattern-note
+          >${this.patternNote()}</small
+        ><small data-replace-note ${raw(note ? "" : "hidden")}>${note}</small
+        ><small class="req" data-field-error="filePattern" ${raw(errorOf("filePattern") ? "" : "hidden")}
+          >${errorOf("filePattern")}</small
+        ></label
+      >
+    </div>`;
+    return html`<section class="card identity">
+      <h3>${t("nameTitle")}</h3>
+      ${raw(modes)} ${raw(startField ? html`<div class="name-fields">${raw(startField)}</div>` : startNote)} ${raw(fields)}
+    </section>`;
+  }
+
+  /**
+   * 2. The file as it is, with a choice on every column of what it is: the user recognises
    * "15.11.2024" and "-153,76" more easily than a header name. Under it the two choices that are
    * not columns (the sign, and the account name when no column has it), then the file's format,
    * folded into one line unless the rows cannot be read.
@@ -286,16 +500,6 @@ export class ProfileEditor {
   private mapCard(): string {
     const tb = this.table;
     const d = this.draft;
-    const own = this.project.getProfiles();
-    // "+ Uusi …" first with a line under it, as in every list that can add (see ui/combo.ts); then
-    // the project's own profiles, a line, and the ready-made ones
-    const useOpts: [string, string][] = [
-      ["", `+ ${t("newFileProfile")}`],
-      DIVIDER,
-      ...own.map((p) => [p.id, p.name] as [string, string]),
-      ...(own.length ? [DIVIDER] : []),
-      ...PRESETS.map((p) => [p.id, fmt("readyMadeProfile", { name: p.name })] as [string, string]),
-    ];
     // why the columns are chosen: behind an (i), so the card starts with the task, not with text
     const why = infoPop(t("mapWhyTitle"), [
       t("mapWhy"),
@@ -307,15 +511,10 @@ export class ProfileEditor {
       <h3>${t("mapTitle")}</h3>
       ${raw(why)}
     </div>`;
-    // the file profile: a label and its value
-    const profile = html`<label class="src-row"
-      ><span class="src-label">${t("profileLabel")}</span
-      ><span class="src-value">${raw(select("use", useOpts, this.existingId && own.some((p) => p.id === d.id) ? d.id : ""))}</span></label
-    >`;
     if (!tb)
       return html`<section class="card flush">
         <div class="map-top">${raw(head)}</div>
-        <div class="map-source">${raw(profile)}${raw(this.readingRow())}</div>
+        <div class="map-source">${raw(this.readingRow())}</div>
         <div class="note err small map-error">${this.readFailed()}</div>
       </section>`;
     const roles: [Role, string][] = [
@@ -381,8 +580,8 @@ export class ProfileEditor {
     const check = this.columnCheck(cols);
     return html`<section class="card flush">
       <div class="map-top">${raw(head)}</div>
-      <!-- the source first: the profile, and the reading settings that decide what the columns are -->
-      <div class="map-source">${raw(profile)}${raw(this.readingRow())}</div>
+      <!-- the reading settings first: they decide what the columns are -->
+      <div class="map-source">${raw(this.readingRow())}</div>
       ${raw(this.statusLine(cols.length, tb.rows.length, tb.cut))} ${raw(check)} ${raw(table)}
       <div class="map-foot">
         <div class="map-fields">
@@ -730,22 +929,6 @@ export class ProfileEditor {
       saveLabel: t("apply"),
     });
   }
-  /** 3. The profile's name, and how later files are recognised as this kind. */
-  private nameCard(): string {
-    const d = this.draft;
-    return html`<section class="card">
-      <h3>${t("nameTitle")}</h3>
-      <div class="name-fields">
-        <label class="field"><span>${t("fieldName")}</span><input data-pf="name" value="${d.name}" /></label>
-        <label class="field"
-          ><span>${t("fieldPattern")}</span><input class="mono" data-pf="filePattern" value="${d.filePattern}" /><small
-            >${t("patternHint")}</small
-          ></label
-        >
-      </div>
-    </section>`;
-  }
-
   previewCard(defaultOwner: string): string {
     if (!this.table)
       // the reason is in the mapping card above, once: here only why there is nothing to show
@@ -813,17 +996,10 @@ export class ProfileEditor {
 /** What a column of the file is used for ("" = not used). */
 export type Role = "" | "date" | "description" | "info" | "amount" | "debit" | "credit" | "account";
 
-/** A line between groups of a select's options (an <hr> in the list; a browser without it skips it). */
-const DIVIDER: [string, string] = ["\u0000hr", ""];
-
 /** A select for one profile field (data-pf). */
-function select(field: string, options: [string, string][], value: string): string {
-  return html`<select data-pf="${field}">
-    ${raw(
-      options
-        .map(([v, l]) => (v === DIVIDER[0] ? "<hr />" : html`<option value="${v}" ${raw(v === value ? "selected" : "")}>${l}</option>`))
-        .join(""),
-    )}
+function select(field: string, options: [string, string][], value: string, label = ""): string {
+  return html`<select data-pf="${field}" ${raw(label ? html`aria-label="${label}"` : "")}>
+    ${raw(options.map(([v, l]) => html`<option value="${v}" ${raw(v === value ? "selected" : "")}>${l}</option>`).join(""))}
   </select>`;
 }
 
@@ -847,10 +1023,18 @@ function safeSheets(bytes: Uint8Array): string[] {
   }
 }
 
-/** True when the profile reads the file and finds every column it maps. */
+/**
+ * True when the profile reads the file: every column it maps is there, and a row gives a date and
+ * an amount (a preprocessor returns its own columns for any file, so the columns alone do not tell).
+ */
 function fits(fileName: string, bytes: Uint8Array, profile: SourceProfile): boolean {
   try {
-    return missingColumns(readTable(fileName, bytes, profile).headers, profile).length === 0;
+    const table = readTable(fileName, bytes, profile);
+    if (missingColumns(table.headers, profile).length > 0) return false;
+    return tableRecords(table).some((c) => {
+      const r = normalizeRow(c, profile);
+      return r.date !== null && r.amount !== null;
+    });
   } catch {
     return false;
   }

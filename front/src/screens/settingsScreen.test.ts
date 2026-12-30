@@ -23,6 +23,9 @@ vi.mock("../ui/toast", () => ({ showToast: vi.fn() }));
 let SQL: SqlJsStatic;
 const savedDocument = (globalThis as { document?: unknown }).document;
 const savedLocation = (globalThis as { location?: unknown }).location;
+/** Tallenna shows its spinner first and saves a moment later: wait for the save. */
+const afterSave = () => new Promise((r) => setTimeout(r, 60));
+
 beforeAll(async () => {
   SQL = await loadSqlJs();
 });
@@ -315,15 +318,16 @@ describe("saving a rule made from Luokittelu", () => {
     const { save, session } = open(true);
     vi.mocked(ask).mockReset().mockResolvedValue(true);
     save();
-    await new Promise((r) => setTimeout(r, 0));
+    await afterSave();
     expect(session.change).toHaveBeenCalledTimes(1);
     expect(hash()).toBe("#/import/classify");
   });
 
-  it("saves and goes back without asking when nothing else is unsaved", () => {
+  it("saves and goes back without asking when nothing else is unsaved", async () => {
     const { save, session } = open(false);
     vi.mocked(ask).mockReset();
     save();
+    await afterSave();
     expect(ask).not.toHaveBeenCalled();
     expect(session.change).toHaveBeenCalledTimes(1);
     expect(hash()).toBe("#/import/classify");
@@ -382,6 +386,7 @@ describe("rule editor drawn over Luokittelu", () => {
     (screen as unknown as { draft: { rules: { class: string }[] } }).draft.rules.at(-1)!.class = "menot";
     vi.mocked(ask).mockReset();
     (screen as unknown as { saveEditor(): void }).saveEditor();
+    await afterSave();
     expect(session.change).toHaveBeenCalledTimes(1);
     expect(saved).toHaveBeenCalledWith(expect.objectContaining({ description: "Korttiosto", class: "menot" }));
     expect(screen.ruleOverlay).toBe(false);
@@ -420,7 +425,7 @@ describe("a saved rule opened from Luokittelu", () => {
     expect((screen as unknown as { draft: { rules: unknown[] } }).draft.rules).toHaveLength(1);
   });
 
-  it("saves an edit without asking when nothing else is unsaved", () => {
+  it("saves an edit without asking when nothing else is unsaved", async () => {
     (globalThis as { location?: unknown }).location = { hash: "#/import/classify" };
     const { screen, session } = screenFor({ project: project("alpha"), revision: 1 });
     screen.editRule("1", "#/import/classify", [], { waiting: [], overlay: true });
@@ -428,6 +433,7 @@ describe("a saved rule opened from Luokittelu", () => {
     (screen as unknown as { draft: { rules: { amount: string }[] } }).draft.rules[0]!.amount = "pos";
     vi.mocked(ask).mockReset();
     (screen as unknown as { saveEditor(): void }).saveEditor();
+    await afterSave();
     expect(ask).not.toHaveBeenCalled();
     expect(session.change).toHaveBeenCalledTimes(1);
   });
