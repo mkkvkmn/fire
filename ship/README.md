@@ -11,7 +11,7 @@ fire is a static site: plain HTML, CSS and JavaScript built from `front/` into `
    - Create a new project. Import one CSV and one Excel file, for example `nordea.csv` and `luottokortti.xlsx` from `front/fixtures/v2/data/source_files/`. Go through the import steps to the last one and press "Tuo rivit" (Import rows): files that are only added are not in the project yet. Save, close the project, and open the saved file again. The files and their rows are there.
    - The console shows no error and no "Content Security Policy" message.
    - Repeat in Firefox and Safari. They have no File System Access API, so open and save go through the fallback (file picker and download).
-3. Set the version in `front/package.json` (for example `3.0.0`), commit it, and tag the commit with the same version: `git tag v3.0.0`.
+3. Tag the commit with the version, for example `git tag v3.0.0`. The deployed site shows the tag as its version, so no file needs a new number. A local build shows the version in `front/package.json`, and so does a tag build whose tag is not `v`, digits and dots, with an optional `-suffix`.
 4. Push the branch and the tag: `git push origin main` and `git push origin v3.0.0`.
 5. The tag starts the **Deploy** workflow. It runs these gates in order and publishes nothing if any of them fails:
    - `npm ci`: installs exactly what `package-lock.json` says.
@@ -22,11 +22,11 @@ fire is a static site: plain HTML, CSS and JavaScript built from `front/` into `
 6. The built `front/dist` is published to GitHub Pages.
 7. Write the release notes on the GitHub release of the tag: what changed.
 
-The About card on the Project screen shows the version and the commit the site was built from, with a link to that commit.
+The sidebar and the welcome screen show the version, with a link to the source at the commit the site was built from. Hovering the version shows the commit.
 
 ## Rolling back
 
-Open **Actions > Deploy > Run workflow**, choose the earlier tag under "Use workflow from", and run it. The same gates run, then that version is published. Note the rollback in the notes of the GitHub release.
+Open **Actions > Deploy > Run workflow**, choose the earlier tag under "Use workflow from", and run it. The same gates run, then that version is published. Note the rollback in the notes of the GitHub release. Tags up to v3.4.0 show the version in their own `front/package.json`.
 
 ## Security policy
 
