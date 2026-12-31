@@ -22,7 +22,7 @@ FiRe tracks your household's finances. It runs in your browser, and your data ne
 
 ## Run it locally
 
-You need Node.js 22.
+You need Node.js 24.
 
 ```shell
 npm run setup
