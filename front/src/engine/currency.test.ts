@@ -35,6 +35,42 @@ describe("rows in another currency", () => {
   });
 });
 
+describe("a card file with the amount in the currency and in euros", () => {
+  const card = row({ "Currency Amount": "-12.4", "Currency Rate": "0.94", Currency: "USD", Amount: "-11.65" });
+  const reads = (amount: string) => ({ ...profile, columns: { ...profile.columns, amount } });
+
+  it("gets no warning when the profile reads the euro amount", () => {
+    expect(foreignCurrencies([card], reads("Amount"))).toEqual([]);
+  });
+
+  it("gets the warning when the profile reads the amount in the currency", () => {
+    expect(foreignCurrencies([card], reads("Currency Amount"))).toEqual([{ currency: "USD", rows: 1 }]);
+  });
+
+  it("gets no warning with the Finnish headers either", () => {
+    for (const header of ["Valuuttasumma", "Valuutta määrä", "Summa valuutassa"])
+      expect(foreignCurrencies([row({ [header]: "-12,4", Valuutta: "USD", Summa: "-11,65" })], reads("Summa"))).toEqual([]);
+  });
+});
+
+describe("another column that is not the amount in the currency", () => {
+  it("does not turn the warning off: the amount can be in the currency", () => {
+    const files: [string, string, string][] = [
+      ["Amount", "Currency", "Exchange Rate"],
+      ["Summa", "Valuutta", "Kurssi"],
+      ["Amount", "Currency", "Account Currency"],
+      ["Amount", "Currency", "Account Currency Amount"],
+      ["Amount", "Currency", "Corporate card"],
+    ];
+    for (const [amount, currency, other] of files) {
+      const reads = { ...profile, columns: { ...profile.columns, amount } };
+      expect(foreignCurrencies([row({ [amount]: "-10", [currency]: "USD", [other]: "1" })], reads), other).toEqual([
+        { currency: "USD", rows: 1 },
+      ]);
+    }
+  });
+});
+
 describe("a file name that is not a table", () => {
   it("is one with another ending than the ones fire reads", () => {
     expect(["a.csv", "a.CSV", "a.txt", "a.tsv", "a.xlsx", "a.xls", "a.xlsm"].every(isTableFileName)).toBe(true);

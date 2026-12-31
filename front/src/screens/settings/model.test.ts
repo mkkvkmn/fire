@@ -5,7 +5,7 @@ import { saveDraft } from "../../project/service";
 import { Project } from "../../storage/project";
 import { loadSqlJs } from "../../storage/sqljs";
 import { fmt } from "../../ui/texts";
-import { moveRule, nextNumericId, parseNumber, toSettings, validate, type Draft } from "./model";
+import { moveRule, nextNumericId, parseNumber, rebaseDraft, rebaseFixes, toSettings, validate, type Draft } from "./model";
 
 let SQL: SqlJsStatic;
 beforeAll(async () => {
@@ -21,6 +21,38 @@ const draft = (patch: Partial<Draft> = {}): Draft => ({
   defaultOwner: "a",
   accountOwners: {},
   ...patch,
+});
+
+describe("corrections stored after the draft was loaded", () => {
+  const fix = (id: string, txId: string, category: string) => ({ id, txId, category });
+  const base = [fix("1", "a", "x"), fix("2", "b", "x"), fix("3", "c", "x")];
+
+  it("are kept, with what the user added, edited and removed", () => {
+    const mine = [fix("1", "a", "edited"), fix("3", "c", "x"), fix("4", "d", "added")];
+    const stored = [fix("1", "a", "x"), fix("2", "b", "x"), fix("3", "c", "elsewhere"), fix("5", "e", "elsewhere")];
+    expect(rebaseFixes(mine, base, stored)).toEqual([
+      fix("1", "a", "edited"),
+      fix("3", "c", "elsewhere"),
+      fix("5", "e", "elsewhere"),
+      fix("4", "d", "added"),
+    ]);
+    expect(rebaseFixes(base, base, [])).toEqual([]);
+  });
+
+  it("keep their number when a new or edited correction of the draft has the same one", () => {
+    const stored = [fix("1", "a", "x"), fix("2", "b", "x"), fix("3", "other", "x"), fix("4", "e", "x")];
+    const mine = [...base.slice(0, 2), fix("3", "c", "edited"), fix("4", "d", "added")];
+    expect(rebaseFixes(mine, base, stored)).toEqual([...stored, fix("5", "c", "edited"), fix("6", "d", "added")]);
+  });
+});
+
+describe("account owners stored after the draft was loaded", () => {
+  it("are kept, with the owners the user changed and the accounts the user removed", () => {
+    const base = draft({ accountOwners: { "Yhteinen tili": "Aino", Kortti: "Aino", Vanha: "Aino" } });
+    const mine = draft({ accountOwners: { "Yhteinen tili": "Eero", Kortti: "Aino" } });
+    const stored = draft({ accountOwners: { "Yhteinen tili": "Aino", Kortti: "Eero", Vanha: "Aino", Osingot: "Aino" } });
+    expect(rebaseDraft(mine, base, stored).accountOwners).toEqual({ "Yhteinen tili": "Eero", Kortti: "Eero", Osingot: "Aino" });
+  });
 });
 
 describe("settings draft", () => {

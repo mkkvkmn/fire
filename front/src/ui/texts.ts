@@ -390,6 +390,10 @@ const fi = {
   needClassRule: "Luokittelusäännöltä {id} puuttuu luokka.",
   needClassTarget: "Tavoitteelta {name} puuttuu luokka.",
   fixLocked: "Korjaukset {ids} koskevat lukittua kuukautta ({m} asti). Poista lukitus ensin.",
+  partSavedTitle: "Osa jäi tallentamatta",
+  fixesKept: "Korjausten {ids} muutoksia ei tallennettu, koska ne koskevat lukittua kuukautta ({m} asti).",
+  unfinishedKept: "Keskeneräisiä uusia kohteita ei tallennettu: {tabs}. Täydennä tai poista ne.",
+  restSaved: "Muu tallennettiin.",
 
   // reports
   navRows: "Tapahtumat",
@@ -761,8 +765,8 @@ const fi = {
   problemRowsOne: "{n} riviä ei voi lukea",
   problemRows: "{n} riviä ei voi lukea",
   rowLimitCut: "Tiedostossa on liian monta riviä. Luettiin {kept} riviä, enintään {dropped} riviä jäi pois. Jaa tiedosto osiin.",
-  foreignCurrencyOne: "{n} rivi on valuutassa {list}. FiRe lukee jokaisen summan euroina.",
-  foreignCurrency: "{n} riviä on valuutassa {list}. FiRe lukee jokaisen summan euroina.",
+  foreignCurrencyOne: "{n} rivi on valuutassa {list}. FiRe lukee jokaisen summan euroina: tarkista, että valittu summasarake on euroissa.",
+  foreignCurrency: "{n} riviä on valuutassa {list}. FiRe lukee jokaisen summan euroina: tarkista, että valittu summasarake on euroissa.",
   fileTypeNotSupported: "Tiedostotyyppiä ei tueta. Vie tapahtumat pankista CSV- tai Excel-tiedostona.",
   datesTwoWaysDay: "Päivät voi lukea kahdella tavalla. Luetaan päivä ensin: {raw} on {date}. Muuta asetusta tarvittaessa.",
   datesTwoWaysMonth: "Päivät voi lukea kahdella tavalla. Luetaan kuukausi ensin: {raw} on {date}. Muuta asetusta tarvittaessa.",
@@ -1570,6 +1574,10 @@ const en: Catalog = {
   needClassRule: "Rule {id} has no class.",
   needClassTarget: "Target {name} has no class.",
   fixLocked: "Corrections {ids} touch a locked month (through {m}). Unlock it first.",
+  partSavedTitle: "Some changes were not saved",
+  fixesKept: "Changes to corrections {ids} were not saved, because they touch a locked month (through {m}).",
+  unfinishedKept: "Unfinished new items were not saved: {tabs}. Complete or remove them.",
+  restSaved: "The rest was saved.",
 
   // reports
   navRows: "Transactions",
@@ -1941,8 +1949,8 @@ const en: Catalog = {
   problemRowsOne: "{n} row cannot be read",
   problemRows: "{n} rows cannot be read",
   rowLimitCut: "The file has too many rows. Read {kept} rows, up to {dropped} rows were left out. Split the file.",
-  foreignCurrencyOne: "{n} row is in {list}. FiRe reads every amount as euros.",
-  foreignCurrency: "{n} rows are in {list}. FiRe reads every amount as euros.",
+  foreignCurrencyOne: "{n} row is in {list}. FiRe reads every amount as euros: check that the selected amount column is in euros.",
+  foreignCurrency: "{n} rows are in {list}. FiRe reads every amount as euros: check that the selected amount column is in euros.",
   fileTypeNotSupported: "This file type is not supported. Export the transactions from the bank as a CSV or Excel file.",
   datesTwoWaysDay: "The dates can be read in two ways. Read day first: {raw} is {date}. Change the setting if needed.",
   datesTwoWaysMonth: "The dates can be read in two ways. Read month first: {raw} is {date}. Change the setting if needed.",

@@ -15,14 +15,17 @@ import {
   moveRule,
   nextNumericId,
   parseNumber,
+  rebaseDraft,
   TABS,
   validate,
   toSettings,
+  withoutUnfinished,
   type Col,
   type Draft,
   type Item,
   type ListTab,
   type Tab,
+  type Unfinished,
 } from "./settings/model";
 import { fixChanges, infoPop, reservedNames } from "./settings/parts";
 import type { ReportState } from "../app/reportState";
@@ -41,6 +44,7 @@ import {
   previewDraft,
   restoreTransaction,
   saveDraft,
+  withoutLockedFixChanges,
 } from "../project/service";
 import type { Project } from "../storage/project";
 import { renderDiff } from "../ui/diffView";
@@ -106,6 +110,10 @@ function ruleClass(x: { class: string; category: string; subCategory: string }):
 export class SettingsScreen {
   private tab: Tab = "rules";
   private draft: Draft | null = null;
+  /** The stored settings the draft was made from: what differs from them is what the user changed. */
+  private base: Draft | null = null;
+  /** Half-made new items that a save left out: the next draft has them again. */
+  private left: Unfinished | null = null;
   /** The project the draft was made from. */
   private draftOf: Project | null = null;
   private preview: LedgerDiff | null = null;
@@ -219,14 +227,52 @@ export class SettingsScreen {
     };
   }
 
-  /** True when the draft differs from the stored settings. */
-  dirty(): boolean {
-    const p = this.project;
-    if (!p || !this.draft) return false;
+  /** Starts a new draft from the stored settings, with the half-made items the last save left out. */
+  private startDraft(p: Project): Draft {
+    const d = this.load(p);
+    this.base = this.load(p);
+    if (this.left) for (const tab of ["rules", "fixes", "targets"] as const) this.listIn(d, tab).push(...this.listIn(this.left, tab));
+    this.left = null;
+    this.draft = d;
+    return d;
+  }
+
+  /**
+   * Moves the draft on to the settings stored now (a correction made on Tapahtumat, say), keeping
+   * what the user changed. Without this a save would write the older copy over them. Peruuta's copies
+   * move along, or it would bring the older ones back.
+   */
+  private followStored(p: Project): void {
+    const base = this.base;
+    if (!this.draft || !base) return;
     const stored = this.load(p);
-    const a = toSettings(this.draft);
-    const b = toSettings(stored);
-    return JSON.stringify(a) !== JSON.stringify(b);
+    if (JSON.stringify(toSettings(stored)) === JSON.stringify(toSettings(base))) return;
+    const from = this.openEdit.fixes;
+    const open = from === undefined ? undefined : this.draft.fixes[from];
+    // a new correction can get another number: the new ones stay last in the list, so it is found from the end
+    const fromEnd = this.draft.fixes.length - (from ?? 0);
+    const wasNew = open !== undefined && !base.fixes.some((f) => f.id === open.id && f.txId === open.txId);
+    this.draft = rebaseDraft(this.draft, base, stored);
+    if (this.editSnap) {
+      const moved = (json: string) => JSON.stringify(rebaseDraft(JSON.parse(json) as Draft, base, stored));
+      this.editSnap = { restore: moved(this.editSnap.restore), start: moved(this.editSnap.start) };
+    }
+    this.base = this.load(p);
+    this.frozen = null;
+    this.preview = null;
+    if (!open) return;
+    const at = wasNew ? this.draft.fixes.length - fromEnd : this.draft.fixes.findIndex((f) => f.id === open.id && f.txId === open.txId);
+    if (at < 0) this.closeEditor();
+    else this.openEdit.fixes = at;
+  }
+
+  /** True when the user has changed something that is not saved. */
+  dirty(): boolean {
+    if (!this.project || this.draftOf !== this.project) return false;
+    // after a save the next draft starts when Asetukset is drawn: what the save left out waits until then
+    if (this.left && Object.values(this.left).some((list) => list.length > 0)) return true;
+    if (!this.draft || !this.base) return false;
+    return JSON.stringify(toSettings(this.draft)) !== JSON.stringify(toSettings(this.base));
   }
 
   /**
@@ -241,7 +287,7 @@ export class SettingsScreen {
   }
 
   /**
-   * The draft, reloaded from the project when it has no unsaved edits and the project changed.
+   * The draft, brought up to date when the project changed (see followStored).
    * Another project object always starts a new draft: edits of the old project never carry over
    * (a draft left from the sample would look like unsaved edits to the next project).
    */
@@ -249,6 +295,7 @@ export class SettingsScreen {
     if (this.draftOf !== p) {
       this.draftOf = p;
       this.draft = null;
+      this.left = null;
       this.closeEditor();
       this.ruleCountText.clear();
       this.newFixOpen = false;
@@ -258,10 +305,11 @@ export class SettingsScreen {
       this.fixSearch = "";
       this.tabFilter = {};
     }
-    if (!this.draft || (this.draft.revision !== this.session.state.revision && !this.dirty())) {
-      this.draft = this.load(p);
+    if (!this.draft) {
       this.preview = null;
+      return this.startDraft(p);
     }
+    if (this.draft.revision !== this.session.state.revision) this.followStored(p);
     return this.draft;
   }
 
@@ -279,7 +327,9 @@ export class SettingsScreen {
     if (TABS.some(([id]) => id === tab) && tab !== this.tab) {
       this.tab = tab as Tab;
       this.preview = null;
-      // leaving the tab closes its editor; what was typed stays in the draft (the save bar shows it)
+      // leaving the tab closes its editor; what was typed stays in the draft (the save bar shows it),
+      // a new item with nothing typed into it goes away
+      this.dropNewItem();
       this.closeEditor();
     }
     // only a render from the address sets it: the screen redraws itself with no argument after each edit
@@ -365,6 +415,7 @@ export class SettingsScreen {
     const p = this.project;
     if (!p) return;
     this.current(p);
+    this.dropNewItem();
     const d = this.draft!;
     const rule = ruleFromRow(input, nextNumericId(d.rules.map((r) => r.id)));
     // the new rule opens in the editor; Peruuta takes it away again
@@ -384,7 +435,9 @@ export class SettingsScreen {
   editRule(id: string, back = "", extraRows: SourceRow[] = [], origin: RuleOrigin = {}): void {
     const p = this.project;
     if (!p) return;
-    const d = this.current(p);
+    this.current(p);
+    this.dropNewItem();
+    const d = this.draft!;
     const at = d.rules.findIndex((r) => r.id === id);
     if (at < 0) return;
     this.tab = "rules";
@@ -635,6 +688,16 @@ export class SettingsScreen {
     (this.root.querySelector<HTMLElement>(sel) ?? this.root.querySelector<HTMLElement>('[data-act="add"]'))?.focus();
   }
 
+  /**
+   * Takes away the item that the open editor added (Lisää, Uusi korjaus) when nothing was typed into
+   * it. One with something typed stays in the draft, as Peruuta would ask before it goes: a later
+   * save leaves it out and says so when it is half-made (withoutUnfinished).
+   */
+  private dropNewItem(): void {
+    const snap = this.editSnap;
+    if (snap && snap.start !== snap.restore && JSON.stringify(this.draft) === snap.start) this.draft = JSON.parse(snap.restore) as Draft;
+  }
+
   /** Peruuta: puts the draft back as it was before the editor opened; asks first if something was typed. */
   private cancelEditor(): void {
     const snap = this.editSnap;
@@ -661,33 +724,67 @@ export class SettingsScreen {
    */
   private saveEditor(): void {
     const p = this.project;
+    if (!p || !this.draft) return;
+    this.followStored(p);
     const d = this.draft;
-    if (!p || !d) return;
     if (this.editSnap && JSON.stringify(d) === this.editSnap.restore) {
       this.closeEditor();
       this.render();
       return;
     }
-    const err = validate(p, d);
+    const before = this.editSnap && (JSON.parse(this.editSnap.restore) as Draft);
+    const { ready, left } = withoutUnfinished(p, this.base!, d, { open: this.openEdit });
+    // A correction that touches a locked month cannot be saved. When this editor did not change the
+    // corrections, such a change is another tab's unsaved edit: it stays as it is stored, and does
+    // not block this save.
+    const sameFixes = before !== null && JSON.stringify(d.fixes) === JSON.stringify(before.fixes);
+    const { fixes, kept } = sameFixes ? withoutLockedFixChanges(p, ready.fixes) : { fixes: ready.fixes, kept: [] };
+    ready.fixes = fixes;
+    const err = validate(p, ready);
     if (err) {
       this.drawerError = err;
       this.render();
       return;
     }
-    const draft = toSettings(d);
+    const save = () => this.commitEditor(toSettings(ready), left, kept);
     // a rule made or edited from another page: other unsaved edits go with it, so say so (as Poista
-    // does). The draft as it was when the editor opened holds those other edits, and only them.
-    if (this.returnTo && this.editSnap) {
-      const before = JSON.parse(this.editSnap.restore) as Draft;
-      const others = JSON.stringify(toSettings(before)) !== JSON.stringify(toSettings(this.load(p)));
-      if (others) {
+    // does). The draft as it was when the editor opened holds those other edits, and only them; what
+    // this save leaves out does not count.
+    if (this.returnTo && before) {
+      const others = { ...withoutUnfinished(p, this.base!, before).ready, fixes };
+      if (JSON.stringify(toSettings(others)) !== JSON.stringify(toSettings(this.load(p)))) {
         void ask(t("confirmSaveRule"), { ok: t("save"), note: t("confirmDeleteOthers") }).then((yes) => {
-          if (yes) this.commitEditor(draft);
+          if (yes) save();
         });
         return;
       }
     }
-    this.commitEditor(draft);
+    save();
+  }
+
+  /**
+   * Saves settings to the project and starts the draft again, with the half-made items (`left`) in
+   * it. After the save a note tells what stayed out: those, and the corrections (`kept`, their ids)
+   * that touch a locked month.
+   */
+  private store(draft: ReturnType<typeof toSettings>, left: Unfinished, kept: string[] = []): void {
+    this.draft = null;
+    this.preview = null;
+    this.left = left;
+    const saved = this.session.change((proj) => {
+      saveDraft(proj, draft);
+      return true;
+    });
+    if (!saved) return;
+    const tabs = TABS.flatMap(([id, label]) => {
+      const n = id in left ? left[id as ListTab].length : 0;
+      return n > 0 ? [`${t(label)} (${n})`] : [];
+    });
+    const notes = [
+      ...(tabs.length > 0 ? [fmt("unfinishedKept", { tabs: tabs.join(", ") })] : []),
+      ...(kept.length > 0 ? [fmt("fixesKept", { ids: kept.join(", "), m: this.project!.getSettings().lockedThrough })] : []),
+    ];
+    if (notes.length > 0) showToast(t("partSavedTitle"), [...notes, t("restSaved")].join(" "), undefined, "warn");
   }
 
   /** A save is running: a second press on Tallenna does nothing. */
@@ -697,7 +794,7 @@ export class SettingsScreen {
    * Saves the draft and closes the editor. The save categorises every row again and blocks the page
    * for a moment in a large project, so Tallenna shows the spinner first (as the v2 move's button does).
    */
-  private commitEditor(draft: ReturnType<typeof toSettings>): void {
+  private commitEditor(draft: ReturnType<typeof toSettings>, left: Unfinished, kept: string[]): void {
     if (this.saving) return;
     this.saving = true;
     runBusy(this.root.querySelector<HTMLButtonElement>(".drawer-foot button.primary"), () => {
@@ -706,9 +803,7 @@ export class SettingsScreen {
       const rule = at === undefined ? undefined : this.draft?.rules[at];
       const onSaved = this.origin.onSaved;
       const back = this.closeEditor();
-      this.draft = null;
-      this.preview = null;
-      this.session.change((proj) => saveDraft(proj, draft));
+      this.store(draft, left, kept);
       if (rule && onSaved) onSaved(rule);
       this.goBack(back);
     });
@@ -1930,7 +2025,7 @@ export class SettingsScreen {
     return this.listIn(this.draft!, tab);
   }
 
-  private listIn(d: Draft, tab: ListTab): Item[] {
+  private listIn(d: Unfinished, tab: ListTab): Item[] {
     return d[tab] as unknown as Item[];
   }
 
@@ -1942,19 +2037,16 @@ export class SettingsScreen {
   private deleteItem(remove: (d: Draft) => void): void {
     // other unsaved edits go with the deletion: say so. Told by taking the item out of the draft
     // and of the stored settings alike: what still differs is something else than this deletion.
-    const without = (d: Draft) => {
-      const x = JSON.parse(JSON.stringify(d)) as Draft;
-      remove(x);
-      return JSON.stringify(toSettings(x));
-    };
+    // A half-made new item elsewhere is left out of the save, so it does not count.
+    const split = (d: Draft) => withoutUnfinished(this.project!, this.base!, d, { remove });
+    const without = (d: Draft) => JSON.stringify(toSettings(split(d).ready));
     const others = !!this.project && !!this.draft && without(this.draft) !== without(this.load(this.project));
     void ask(t("confirmDeleteItem"), { danger: true, ok: t("remove"), ...(others ? { note: t("confirmDeleteOthers") } : {}) }).then(
       (yes) => {
         const p = this.project;
         if (!yes || !p || !this.draft) return;
-        const next = JSON.parse(JSON.stringify(this.draft)) as Draft;
-        remove(next);
-        const err = validate(p, next);
+        const { ready, left } = split(this.draft);
+        const err = validate(p, ready);
         if (err) {
           if (this.root.querySelector(".drawer")) {
             this.drawerError = err;
@@ -1962,11 +2054,8 @@ export class SettingsScreen {
           } else this.session.showError(err);
           return;
         }
-        const draft = toSettings(next);
         const back = this.closeEditor();
-        this.draft = null;
-        this.preview = null;
-        this.session.change((proj) => saveDraft(proj, draft));
+        this.store(toSettings(ready), left);
         this.goBack(back);
       },
     );
@@ -2257,7 +2346,7 @@ export class SettingsScreen {
       case "discard":
         void ask(t("confirmDiscardEdits"), { danger: true, ok: t("discardShort") }).then((yes) => {
           if (!yes) return;
-          this.draft = this.load(p);
+          this.startDraft(p);
           this.preview = null;
           this.closeEditor();
           if (this.session.state.error) this.session.showError("");

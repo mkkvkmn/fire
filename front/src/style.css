@@ -2298,6 +2298,11 @@ select:not(.invalid) + small.req {
   z-index: 60;
 }
 
+/* a form that sticks in a table is a layer of its own, so its open list would go under a bar that sticks later on the page (the import bar): while a list is open the form is the upper layer (z-index counts only on the element that sticks) */
+.table-wrap :has(.combo-list.floating:not([hidden])) {
+  z-index: 6;
+}
+
 /* info box: same look as the compact drop area, but a solid border (dashed means "drop here") */
 .infobox {
   display: flex;

@@ -131,6 +131,94 @@ export function toSettings(d: Draft): SettingsDraft {
   };
 }
 
+/** A correction by its number and its row: a number freed by a removal is given again to another row. */
+const fixKey = (f: Fix) => `${f.id}|${f.txId}`;
+
+/** The stored corrections with what the user changed in `mine` since `base` was loaded: added, edited and removed ones. */
+export function rebaseFixes(mine: Fix[], base: Fix[], stored: Fix[]): Fix[] {
+  const was = new Map(base.map((f) => [fixKey(f), JSON.stringify(f)]));
+  const has = new Set(mine.map(fixKey));
+  const removed = new Set([...was.keys()].filter((k) => !has.has(k)));
+  const out = stored.filter((f) => !removed.has(fixKey(f)));
+  for (const f of mine) {
+    if (was.get(fixKey(f)) === JSON.stringify(f)) continue;
+    const at = out.findIndex((x) => x.id === f.id);
+    if (at < 0) out.push(f);
+    else if (was.has(fixKey(f)) && fixKey(out[at]!) === fixKey(f)) out[at] = f;
+    // the number went to another correction meanwhile: both stay, this one with the next free number
+    else out.push({ ...f, id: nextNumericId([...stored, ...mine, ...out].map((x) => x.id)) });
+  }
+  return out;
+}
+
+/** The stored account owners with what the user changed in `mine` since `base` was loaded, account by account. */
+function rebaseOwners(mine: Draft["accountOwners"], base: Draft["accountOwners"], stored: Draft["accountOwners"]): Draft["accountOwners"] {
+  const out = new Map(Object.entries(stored));
+  for (const account of Object.keys(base)) if (!Object.hasOwn(mine, account)) out.delete(account);
+  for (const [account, owner] of Object.entries(mine))
+    if (!Object.hasOwn(base, account) || base[account] !== owner) out.set(account, owner);
+  return Object.fromEntries(out);
+}
+
+/**
+ * The draft moved on to newer stored settings: what the user did not change since `base` was loaded
+ * is as stored now. Corrections (Tapahtumat changes them too) and account owners (an import adds
+ * accounts) are compared one by one, the rest as whole lists.
+ */
+export function rebaseDraft(d: Draft, base: Draft, stored: Draft): Draft {
+  const own = <K extends keyof Draft>(k: K): Draft[K] => (JSON.stringify(d[k]) === JSON.stringify(base[k]) ? stored[k] : d[k]);
+  return {
+    ...d,
+    revision: stored.revision,
+    rules: own("rules"),
+    splits: own("splits"),
+    fixes: rebaseFixes(d.fixes, base.fixes, stored.fixes),
+    targets: own("targets"),
+    defaultOwner: own("defaultOwner"),
+    accountOwners: rebaseOwners(d.accountOwners, base.accountOwners, stored.accountOwners),
+  };
+}
+
+/** New items left half-made in the draft, by list. */
+export type Unfinished = Pick<Draft, ListTab>;
+
+/**
+ * Takes the new items (not in `base`, the stored settings) that the checks refuse out of a copy of
+ * the draft, so they do not block a save made elsewhere in Asetukset. `open` is the item the save is
+ * for: it is checked like before. `remove` is a deletion done on the copy.
+ */
+export function withoutUnfinished(
+  p: Project,
+  base: Draft,
+  d: Draft,
+  o: { open?: Partial<Record<ListTab, number>>; remove?: (d: Draft) => void } = {},
+): { ready: Draft; left: Unfinished } {
+  const ready = JSON.parse(JSON.stringify(d)) as Draft;
+  const alone = { ...base, rules: [], splits: [], targets: [] };
+  const isNew = <T extends { id: string }>(was: T[]) => {
+    const ids = new Set(was.map((x) => x.id));
+    return (x: T) => !ids.has(x.id);
+  };
+  const bad = new Set<unknown>([
+    ...ready.rules.filter(isNew(base.rules)).filter((x) => validate(p, { ...alone, rules: [x] })),
+    // a target has no id: the new ones are the last ones
+    ...ready.targets.slice(base.targets.length).filter((x) => validate(p, { ...alone, targets: [x] })),
+    // one refused only for a locked month is not half-made: withoutLockedFixChanges takes care of it
+    ...ready.fixes.filter(isNew(base.fixes)).filter((x) => {
+      const fixes = [...base.fixes, x];
+      return lockedFixChanges(p, fixes).length === 0 && validate(p, { ...alone, fixes });
+    }),
+  ]);
+  for (const [tab, i] of Object.entries(o.open ?? {})) bad.delete(ready[tab as ListTab][i]);
+  o.remove?.(ready);
+  const take = <T>(list: T[]) => list.filter((x) => bad.has(x));
+  const left = { rules: take(ready.rules), fixes: take(ready.fixes), targets: take(ready.targets) };
+  ready.rules = ready.rules.filter((x) => !bad.has(x));
+  ready.fixes = ready.fixes.filter((x) => !bad.has(x));
+  ready.targets = ready.targets.filter((x) => !bad.has(x));
+  return { ready, left };
+}
+
 /** What a combo adds when the typed value is new. */
 export const NOUN: Record<string, TextKey> = { category: "nounMain", subCategory: "nounSub", owner: "nounOwner" };
 

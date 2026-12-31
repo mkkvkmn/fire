@@ -4,7 +4,9 @@ import type { SqlJsStatic } from "sql.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ReportState } from "../app/reportState";
 import type { Session, SessionState } from "../app/session";
-import type { SourceRow } from "../engine/types";
+import { defaultProfile } from "../engine/profiles";
+import type { Fix, SourceRow } from "../engine/types";
+import { importFile, rebuildLedger, setLock } from "../project/service";
 import { Project } from "../storage/project";
 import { loadSqlJs } from "../storage/sqljs";
 import { ask, askText } from "../ui/dialog";
@@ -13,6 +15,7 @@ import { RESERVED_PATHS } from "../engine/reserved";
 import { showToast } from "../ui/toast";
 import { setLang } from "../ui/texts";
 import { ProjectScreen } from "./projectScreen";
+import type { Draft } from "./settings/model";
 import { SettingsScreen } from "./settingsScreen";
 
 // The prompt itself is the app's dialog; the tests answer it.
@@ -135,8 +138,8 @@ describe("settings screen across projects", () => {
 
 describe("unsaved settings edits when the project closes", () => {
   /**
-   * A settings screen and a project screen on one project. `edit` leaves the screen's draft unsaved
-   * by changing the stored settings behind its back (same revision, so the draft is kept).
+   * A settings screen and a project screen on one project. `edit` leaves an edit unsaved in the
+   * screen's draft.
    */
   function setup(sample = false) {
     (globalThis as { location?: unknown }).location = { hash: "#/project" };
@@ -156,7 +159,9 @@ describe("unsaved settings edits when the project closes", () => {
       () => 0,
       screen,
     );
-    const edit = () => p.setSettings({ defaultOwner: "changed" });
+    const edit = () => {
+      (screen as unknown as { draft: { defaultOwner: string } }).draft.defaultOwner = "changed";
+    };
     const clickClose = async () => {
       const button = { dataset: { a: "close" }, disabled: false };
       (projectScreen as unknown as { onClick(e: unknown): void }).onClick({ target: { closest: () => button } });
@@ -304,6 +309,269 @@ describe("rule editor opened from Luokittelu: staged rows and the way back", () 
   });
 });
 
+describe("leaving the tab with the editor open", () => {
+  const group = { account: "", description: "Korttiosto", info: "Example Oy", amount: -12.5 };
+  const draftOf = (screen: SettingsScreen) => (screen as unknown as { draft: { rules: { id: string; info: string }[] } }).draft;
+
+  it("takes a new item with nothing typed into it away", () => {
+    (globalThis as { location?: unknown }).location = { hash: "#/settings/rules" };
+    const { shown, screen } = screenFor({ project: project("alpha"), revision: 1 });
+    screen.startRule(group, "");
+    shown("rules");
+    expect(draftOf(screen).rules.map((r) => r.id)).toEqual(["1", "2"]);
+    shown("targets");
+    expect(draftOf(screen).rules.map((r) => r.id)).toEqual(["1"]);
+    expect(screen.dirty()).toBe(false);
+  });
+
+  it("keeps a new item that something was typed into", () => {
+    (globalThis as { location?: unknown }).location = { hash: "#/settings/rules" };
+    const { shown, screen } = screenFor({ project: project("alpha"), revision: 1 });
+    screen.startRule(group, "");
+    shown("rules");
+    draftOf(screen).rules[1]!.info = "typed";
+    shown("targets");
+    expect(draftOf(screen).rules.map((r) => r.info)).toEqual(["", "typed"]);
+    expect(screen.dirty()).toBe(true);
+  });
+
+  it("keeps what was typed into a stored item", () => {
+    (globalThis as { location?: unknown }).location = { hash: "#/settings/rules" };
+    const { shown, screen } = screenFor({ project: project("alpha"), revision: 1 });
+    screen.editRule("1");
+    shown("rules");
+    draftOf(screen).rules[0]!.info = "typed";
+    shown("targets");
+    expect(draftOf(screen).rules[0]!.info).toBe("typed");
+    expect(screen.dirty()).toBe(true);
+  });
+});
+
+describe("saving while the project or another tab holds something else", () => {
+  const bank = defaultProfile({
+    id: "bank",
+    name: "bank",
+    filePattern: "bank",
+    delimiter: ";",
+    columns: { date: "Päivä", amount: "Summa", description: ["Saaja"], info: [] },
+  });
+  interface Inner {
+    draft: Draft;
+    openEdit: { rules?: number; fixes?: number; targets?: number };
+    drawerError: string;
+    openEditor(open: () => void): void;
+    saveEditor(): void;
+    cancelEditor(): void;
+    deleteItem(remove: (d: Draft) => void): void;
+  }
+
+  /** The screen on a project with a row in a locked month and one in an open month; a change is applied as the session does. */
+  function setup() {
+    (globalThis as { location?: unknown }).location = { hash: "#/settings/splits" };
+    vi.mocked(showToast).mockReset();
+    vi.mocked(ask).mockReset();
+    const p = project("Eero");
+    const file = new TextEncoder().encode("Päivä;Summa;Saaja\n10.1.2024;-5,00;Kauppa\n10.3.2024;-7,00;Kauppa");
+    importFile(p, "bank.csv", file, bank);
+    rebuildLedger(p);
+    const tx = (month: string) => p.getLedger().find((r) => r.month === month && r.txId !== "")!.txId;
+    const [locked, open] = [tx("2024-01"), tx("2024-03")];
+    setLock(p, "2024-02");
+    const state = { project: p as Project | null, revision: 1 };
+    const { shown, screen, session } = screenFor(state);
+    const change = (fn: (x: Project) => unknown) => {
+      const out = fn(p);
+      state.revision++;
+      return out;
+    };
+    vi.mocked(session.change).mockImplementation(change as Session["change"]);
+    const s = screen as unknown as Inner;
+    /** Opens the split editor of the account and types a split into it. */
+    const typeSplit = () => {
+      shown("splits");
+      s.openEditor(() => ((s as unknown as { openAcct: string }).openAcct = "Eero"));
+      s.draft.splits.push({ start: "2024-01-01", end: "2024-12-31", account: "Eero", share: 0.5, owner: "Aino" });
+    };
+    const toast = () => vi.mocked(showToast).mock.calls.map((c) => c[1]);
+    return { p, s, state, screen, session, shown, change, typeSplit, toast, locked, open };
+  }
+  const category = (id: string, txId: string, name: string): Fix => ({ id, txId, category: name });
+
+  it("a split saves, a locked correction left on another tab stays as stored, and a note says so after the save", async () => {
+    const { p, s, shown, typeSplit, toast, locked } = setup();
+    p.setFixes([category("1", locked, "stored")]);
+    shown("fixes");
+    s.draft.fixes[0]!.category = "typed";
+    typeSplit();
+    s.saveEditor();
+    expect(showToast).not.toHaveBeenCalled();
+    await afterSave();
+    expect(p.getSplits()).toHaveLength(1);
+    expect(p.getFixes()).toEqual([category("1", locked, "stored")]);
+    expect(toast()).toEqual([
+      "Korjausten 1 muutoksia ei tallennettu, koska ne koskevat lukittua kuukautta (2024-02 asti). Muu tallennettiin.",
+    ]);
+  });
+
+  it("an edit to a locked correction in its own editor is refused", async () => {
+    const { p, s, session, shown, locked } = setup();
+    p.setFixes([category("1", locked, "stored")]);
+    shown("fixes");
+    s.openEditor(() => (s.openEdit.fixes = 0));
+    s.draft.fixes[0]!.category = "typed";
+    s.saveEditor();
+    await afterSave();
+    expect(s.drawerError).toBe("Korjaukset 1 koskevat lukittua kuukautta (2024-02 asti). Poista lukitus ensin.");
+    expect(session.change).not.toHaveBeenCalled();
+    expect(p.getFixes()).toEqual([category("1", locked, "stored")]);
+  });
+
+  it("corrections stored while the split editor was open are all kept, of a locked and of an open month", async () => {
+    const { p, s, typeSplit, toast, locked, open } = setup();
+    typeSplit();
+    const stored = [category("9", locked, "a"), category("10", open, "b")];
+    p.setFixes(stored);
+    s.saveEditor();
+    await afterSave();
+    expect(p.getFixes()).toEqual(stored);
+    expect(p.getSplits()).toHaveLength(1);
+    // nothing was left out, so no note
+    expect(toast()).toEqual([]);
+  });
+
+  it("a correction made on Tapahtumat after a visit to Asetukset is no unsaved edit, and the next save keeps it", async () => {
+    const { p, s, screen, change, shown, typeSplit, open } = setup();
+    shown("splits");
+    change((x) => x.setFixes([category("1", open, "b")]));
+    expect(screen.dirty()).toBe(false);
+    typeSplit();
+    s.saveEditor();
+    await afterSave();
+    expect(p.getFixes()).toEqual([category("1", open, "b")]);
+  });
+
+  it("Peruuta keeps a correction stored while the editor was open", () => {
+    const { p, s, screen, change, shown, typeSplit, open } = setup();
+    typeSplit();
+    change((x) => x.setFixes([category("1", open, "b")]));
+    shown("splits");
+    vi.mocked(ask).mockReturnValue({ then: (f: (yes: boolean) => void) => f(true) } as unknown as Promise<boolean>);
+    s.cancelEditor();
+    expect(s.draft.fixes).toEqual(p.getFixes());
+    expect(s.draft.splits).toEqual([]);
+    expect(screen.dirty()).toBe(false);
+  });
+
+  it("a new correction whose number was taken meanwhile gets the next one, still open in the editor", async () => {
+    const { p, s, change, shown, locked, open } = setup();
+    shown("fixes");
+    s.openEditor(() => {
+      s.draft.fixes.push(category("1", open, "mine"));
+      s.openEdit.fixes = 0;
+    });
+    change((x) => x.setFixes([category("1", locked, "stored")]));
+    shown("fixes");
+    expect(s.openEdit.fixes).toBe(1);
+    s.draft.fixes[1]!.category = "mine, more";
+    s.saveEditor();
+    await afterSave();
+    expect(p.getFixes()).toEqual([category("1", locked, "stored"), category("2", open, "mine, more")]);
+  });
+
+  /** A new target opened on its tab; with `name`, that is typed into it (its dates stay empty). */
+  function newTarget(s: Inner, shown: (tab: string) => string, name = "") {
+    shown("targets");
+    s.openEditor(() => {
+      s.draft.targets.push({ ...s.draft.targets[0]!, name: "", start: "", end: "" });
+      s.openEdit.targets = 1;
+    });
+    if (name) s.draft.targets[1]!.name = name;
+  }
+  const group = { account: "", description: "Korttiosto", info: "Example Oy", amount: -12.5 };
+
+  it("a new target left untouched does not block a rule started or opened from Luokittelu", async () => {
+    for (const start of ["new", "stored"]) {
+      const { p, s, screen, shown, toast } = setup();
+      newTarget(s, shown);
+      if (start === "new") screen.startRule(group, "#/import/classify");
+      else screen.editRule("1", "#/import/classify");
+      s.draft.rules.at(-1)!.class = "tulot";
+      s.saveEditor();
+      await afterSave();
+      expect(s.drawerError).toBe("");
+      expect(p.getRules().at(-1)!.class).toBe("tulot");
+      expect(p.getTargets()).toHaveLength(1);
+      expect(toast()).toEqual([]);
+    }
+  });
+
+  it("a new target with a name typed stays unsaved in the draft, and a rule saves past it with a note", async () => {
+    const { p, s, screen, shown, toast } = setup();
+    newTarget(s, shown, "Loma");
+    screen.startRule(group, "#/import/classify");
+    s.draft.rules.at(-1)!.class = "menot";
+    s.saveEditor();
+    await afterSave();
+    // the target is not saved, so nothing is asked about other edits
+    expect(ask).not.toHaveBeenCalled();
+    expect(p.getRules()).toHaveLength(2);
+    expect(p.getTargets()).toHaveLength(1);
+    expect(toast()).toEqual(["Keskeneräisiä uusia kohteita ei tallennettu: Tavoitteet (1). Täydennä tai poista ne. Muu tallennettiin."]);
+    shown("targets");
+    expect(s.draft.targets.map((x) => x.name)).toEqual(["Eero", "Loma"]);
+    expect(screen.dirty()).toBe(true);
+  });
+
+  it("a half-made item a save left out counts as unsaved before Asetukset is drawn again, until its project closes", async () => {
+    const { s, screen, shown, state } = setup();
+    newTarget(s, shown, "Loma");
+    screen.startRule(group, "#/import/classify");
+    s.draft.rules.at(-1)!.class = "menot";
+    s.saveEditor();
+    await afterSave();
+    expect(screen.dirty()).toBe(true);
+    expect(screen.unsavedNote()).toBe("Asetusten tallentamattomat muokkaukset menetetään.");
+    state.project = project("Aino");
+    expect(screen.dirty()).toBe(false);
+  });
+
+  it("Poista on another item goes past a half-made one, which stays; Poista on itself takes it away", async () => {
+    const { p, s, screen, shown } = setup();
+    newTarget(s, shown, "Loma");
+    shown("rules");
+    vi.mocked(ask).mockResolvedValue(true);
+    s.deleteItem((d) => d.rules.splice(0, 1));
+    await afterSave();
+    expect(vi.mocked(ask).mock.calls[0]![1]).not.toHaveProperty("note");
+    expect(p.getRules()).toEqual([]);
+    shown("targets");
+    expect(s.draft.targets).toHaveLength(2);
+    s.deleteItem((d) => d.targets.splice(1, 1));
+    await afterSave();
+    shown("targets");
+    expect(s.draft.targets).toHaveLength(1);
+    expect(screen.dirty()).toBe(false);
+  });
+
+  it("shows no note when the save of a rule is answered no, and the note after a yes", async () => {
+    for (const yes of [false, true]) {
+      const { p, s, screen, shown, toast, locked } = setup();
+      p.setFixes([category("1", locked, "stored")]);
+      shown("fixes");
+      s.draft.fixes[0]!.category = "typed";
+      s.draft.defaultOwner = "Aino";
+      screen.editRule("1", "#/import/classify");
+      s.draft.rules[0]!.class = "tulot";
+      vi.mocked(ask).mockResolvedValue(yes);
+      s.saveEditor();
+      await afterSave();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(toast()).toHaveLength(yes ? 1 : 0);
+      expect(p.getSettings().defaultOwner).toBe(yes ? "Aino" : "Eero");
+    }
+  });
+});
+
 describe("saving a rule made from Luokittelu", () => {
   const group = { account: "", description: "Korttiosto", info: "Example Oy", amount: -12.5 };
 
@@ -313,12 +581,12 @@ describe("saving a rule made from Luokittelu", () => {
     const p = project("alpha");
     const { shown, screen, session } = screenFor({ project: p, revision: 1 });
     shown("rules");
+    const draft = () => (screen as unknown as { draft: { defaultOwner: string; rules: { class: string }[] } }).draft;
+    // an unsaved edit elsewhere in Settings
+    if (unsavedEdit) draft().defaultOwner = "changed";
     screen.startRule(group, "#/import/classify");
     shown("rules");
-    const d = (screen as unknown as { draft: { rules: { class: string }[] } }).draft;
-    d.rules.at(-1)!.class = "menot";
-    // an unsaved edit elsewhere in Settings: the stored settings differ from the draft
-    if (unsavedEdit) p.setSettings({ defaultOwner: "changed" });
+    draft().rules.at(-1)!.class = "menot";
     const save = () => (screen as unknown as { saveEditor(): void }).saveEditor();
     return { save, session };
   }

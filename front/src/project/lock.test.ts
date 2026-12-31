@@ -415,6 +415,32 @@ describe("rows that wait after the lock opened", () => {
 });
 
 describe("fixes and the lock", () => {
+  it("takes fix changes that touch a locked month back to the stored fix, and keeps the others", async () => {
+    const { withoutLockedFixChanges } = await import("./service");
+    const p = setup();
+    const jan = p.getLedger().find((r) => r.month === "2024-01")!;
+    const mar = p.getLedger().find((r) => r.month === "2024-03")!;
+    p.setFixes([
+      { id: "1", txId: jan.txId, category: "stored" },
+      { id: "2", txId: jan.txId, description: "stored too" },
+    ]);
+    setLock(p, "2024-02");
+    const draft = [
+      { id: "1", txId: jan.txId, category: "edited" },
+      { id: "3", txId: mar.txId, category: "open month" },
+      { id: "4", txId: jan.txId, category: "new, locked" },
+    ];
+    const { fixes, kept } = withoutLockedFixChanges(p, draft);
+    expect(kept.sort()).toEqual(["1", "2", "4"]);
+    expect(fixes).toEqual([
+      { id: "1", txId: jan.txId, category: "stored" },
+      { id: "3", txId: mar.txId, category: "open month" },
+      { id: "2", txId: jan.txId, description: "stored too" },
+    ]);
+    // nothing touches the lock: the draft goes through as it is
+    expect(withoutLockedFixChanges(p, p.getFixes())).toEqual({ fixes: p.getFixes(), kept: [] });
+  });
+
   it("refuses fix changes that touch a locked month", async () => {
     const { lockedFixChanges } = await import("./service");
     const p = setup();
@@ -424,5 +450,8 @@ describe("fixes and the lock", () => {
     expect(lockedFixChanges(p, [{ id: "1", txId: jan.txId, category: "x" }])).toEqual(["1"]);
     expect(lockedFixChanges(p, [{ id: "1", txId: mar.txId, category: "x" }])).toEqual([]);
     expect(lockedFixChanges(p, [{ id: "1", txId: mar.txId, date: "2024-01-05" }])).toEqual(["1"]);
+    // the stored fix is on a locked row, and the draft has another fix with the same id on an open row
+    p.setFixes([{ id: "1", txId: jan.txId, category: "stored" }]);
+    expect(lockedFixChanges(p, [{ id: "1", txId: mar.txId, category: "x" }])).toEqual(["1"]);
   });
 });

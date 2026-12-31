@@ -800,7 +800,7 @@ export function bulkFix(project: Project, txIds: readonly string[], change: Bulk
 
 /**
  * Ids of fixes in the draft that are new, changed or removed and touch a locked month (through
- * their transaction's date, its stored row or the date they set). Those need the month unlocked first.
+ * their transaction's date, its stored row or the date they set), as drafted or as stored. Those need the month unlocked first.
  */
 export function lockedFixChanges(project: Project, draft: Fix[]): string[] {
   const lockedThrough = project.getSettings().lockedThrough;
@@ -811,12 +811,31 @@ export function lockedFixChanges(project: Project, draft: Fix[]): string[] {
     lockedTx.has(f.txId) ||
     isLocked(txMonth.get(f.txId) ?? "", lockedThrough) ||
     (f.date !== undefined && isLocked(f.date.slice(0, 7), lockedThrough));
-  const before = new Map(project.getFixes().map((f) => [f.id, JSON.stringify(f)]));
-  const after = new Map(draft.map((f) => [f.id, JSON.stringify(f)]));
+  const stored = project.getFixes();
+  const before = new Map(stored.map((f) => [f.id, f]));
+  const after = new Set(draft.map((f) => f.id));
   const out: string[] = [];
-  for (const f of draft) if (before.get(f.id) !== after.get(f.id) && touchesLock(f)) out.push(f.id);
-  for (const f of project.getFixes()) if (!after.has(f.id) && touchesLock(f)) out.push(f.id);
+  for (const f of draft) {
+    const old = before.get(f.id);
+    if (JSON.stringify(old) !== JSON.stringify(f) && (touchesLock(f) || (old && touchesLock(old)))) out.push(f.id);
+  }
+  for (const f of stored) if (!after.has(f.id) && touchesLock(f)) out.push(f.id);
   return out;
+}
+
+/**
+ * The draft's fixes with every change that touches a locked month taken back to the stored fix (a
+ * new one left out, a removed one put back). `kept` has the ids of those fixes.
+ */
+export function withoutLockedFixChanges(project: Project, draft: Fix[]): { fixes: Fix[]; kept: string[] } {
+  const kept = lockedFixChanges(project, draft);
+  if (kept.length === 0) return { fixes: draft, kept };
+  const stored = new Map(project.getFixes().map((f) => [f.id, f]));
+  const back = new Set(kept);
+  const fixes = draft.flatMap((f) => (back.has(f.id) ? (stored.has(f.id) ? [stored.get(f.id)!] : []) : [f]));
+  const have = new Set(fixes.map((f) => f.id));
+  for (const f of stored.values()) if (back.has(f.id) && !have.has(f.id)) fixes.push(f);
+  return { fixes, kept };
 }
 
 /** Every member name the project uses: the default member and the members of splits, targets, fixes and rows. */
