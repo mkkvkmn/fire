@@ -1,4 +1,7 @@
-# Weekly update pull requests for the pinned GitHub Actions (each pin is a full commit SHA).
+# Weekly update pull requests for the pinned GitHub Actions (each pin is a full commit SHA) and the
+# npm packages: the app (the root lockfile) and the lint tools (front/lint has its own). Dependabot
+# cannot follow xlsx, which comes from a URL: see ship/README.md. Nothing merges by itself.
+# A bump of papaparse or sql.js also needs its version in front/public/THIRD-PARTY-NOTICES.txt.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,3 +12,39 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      npm:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directory: /front/lint
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    ignore:
+      # Held at ~5.9, raise it by hand: typescript-eslint needs the compiler API TypeScript 7 dropped.
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+    groups:
+      npm:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch

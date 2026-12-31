@@ -91,7 +91,7 @@ When the checklist is stale, read these primary sources and note what changed:
 
 ### Deployment
 
-- `.github/workflows/ci.yml` and `.github/workflows/deploy.yml`: actions pinned to a commit (a full 40-character SHA; the version comment beside it is optional to verify), `permissions` minimal, `persist-credentials: false`, deploy only from a version tag, the same gates as CI. No `pull_request_target`, and no `${{ github... }}` text from outside inside a `run:` script. `.github/dependabot.yml` covers the actions; say how a new advisory in an npm package reaches the owner between releases.
+- `.github/workflows/ci.yml` and `.github/workflows/deploy.yml`: actions pinned to a commit (a full 40-character SHA; the version comment beside it is optional to verify), `permissions` minimal, `persist-credentials: false`, deploy only from a version tag, the same gates as CI. No `pull_request_target`, and no `${{ github... }}` text from outside inside a `run:` script. `.github/dependabot.yml` covers the actions and the npm packages, not `xlsx`; say how a new advisory in an npm package reaches the owner between releases.
 - Headers on the live host (HTTPS only, HSTS) and the verified custom domain (GitHub settings, Pages: it stops a takeover) are checks for the operator. GitHub Pages cannot set `frame-ancestors` or other response headers; check that `ship/README.md` still states this accurately.
 
 ## Severity guide
