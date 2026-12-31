@@ -16,7 +16,7 @@ If the arguments are empty, show this table and stop. Run nothing.
 | `/audit privacy-security` | Full audit: data never leaves the browser, CSP, storage, hostile files, dependencies, deployment. Checklist `.claude/skills/audit/privacy-security.md`.                  |
 | `/audit performance`      | Full audit: large imports, main-thread blocking, bundle size, memory. Checklist `.claude/skills/audit/performance.md`.                                                   |
 | `/audit ux-ui`            | Full audit: WCAG 2.2 AA, keyboard, zoom, phone and desktop, every state, error text, consistency. Checklist `.claude/skills/audit/ux-ui.md`.                             |
-| `/audit maintainability`  | Full audit: structure, tests, types, lint, dead code, docs. Checklist `.claude/skills/audit/maintainability.md`.                                                         |
+| `/audit maintainability`  | Full audit: structure, clean code, over-engineering, tests, types, lint, dead code, docs. Checklist `.claude/skills/audit/maintainability.md`.                           |
 | `/audit changes [base]`   | Audits only the diff against `base` (default `origin/main`, working tree included) with every checklist that the changed paths touch. `.claude/skills/audit/changes.md`. |
 | `/audit recheck [type]`   | Checks the open findings of one log (or of every open log) against the code and updates their status and the score.                                                      |
 | `/audit release`          | Answers "can this go live?": runs or reuses the audits and gives one verdict. `.claude/skills/audit/release.md`.                                                         |
@@ -25,7 +25,7 @@ Any other argument: say that it is not a known type, show the table and stop.
 
 ## Guardrails
 
-- Edit no tracked file: no app code, tests, config, docs or this skill. The only repo files you write are the audit log and its link in `work/log_selected.md` (both in `work/`, which is not in git; in a release run the lead writes the link, see `release.md`). Build output (`npm run build` writes `front/dist`) and files in the scratchpad are fine.
+- Edit no tracked file: no app code, tests, config, docs or this skill. The only repo files you write are the audit logs and their links in `work/log_selected.md` (both in `work/`, which is not in git; in a release run the lead writes the link, see `release.md`). Build output (`npm run build` writes `front/dist`) and files in the scratchpad are fine.
 - Scratch scripts and tests live in the scratchpad and write only to absolute paths there. A relative output path from a vitest run lands in `front/`.
 - No commit, no push, no tag, no deploy.
 - Never read `.env` files or any other secret file.
@@ -64,6 +64,7 @@ Any other argument: say that it is not a known type, show the table and stop.
 ## Method
 
 1. **Scope.** Write down what this audit covers: the commit (`git rev-parse --short HEAD`), whether the working tree is clean, the checklist and its `Last reviewed` date. Write down what could not be determined, for example a browser that is not available or a host header you cannot see. Never assume a result. Something you could not check is an assessment limit, not a pass.
+   In a full audit (not `changes`), read the newest older log of the same type, archive included, before you start. Test its open findings first. One that still holds goes into the new log with "was yyyy-mm-dd A<n>" in its title, and its old row becomes `[~]` with "continued in <new log>". One that is fixed gets `[x]` with the proof.
 2. **Freshness check.** Each checklist has `Last reviewed` and `Refresh after`. If today is after `Refresh after`, the checklist is stale:
    - Research the primary sources in its **Research** list (standards, official docs, advisory databases), not blog posts.
    - Write what you found under "Research notes" in the log, with the source and its date.
@@ -78,6 +79,8 @@ Any other argument: say that it is not a known type, show the table and stop.
 - Something you think is likely but could not show is a "risk to verify", with the check that would settle it. It is not a finding.
 - One cause, many places: one finding that lists every place. Do not file the same issue five times.
 - Taste (a name you would choose differently, a layout you like less) is a Suggestion. It is never above Low.
+- A simplification is not taste when it gives less code or fewer concepts with the same behaviour. File it as a finding to fix, not as a Suggestion, and name the simpler form. Tests prove the behaviour; where there are none, the fix adds them first.
+- An area with nothing wrong is a good result. Write what you checked, and do not invent a finding to fill it.
 - Report what works well, with the same evidence. The owner needs to know what to keep.
 - Screenshots stay in the tool result; the log cannot hold them. Write the measured result instead (for example `scrollWidth` against the window width, the clipped element, the unnamed control).
 
@@ -106,7 +109,7 @@ When you create the log, link it (in a release run the lead links it, see `relea
 Sections, in this order:
 
 1. **Header**: date, commit covered (short hash, and "plus uncommitted changes" if the tree was not clean; `/audit release` reads both to decide whether to reuse the log), checklist version (its `Last reviewed` date), and for `changes` the base.
-2. **Status**: the line "Whoever fixes a finding also updates its row here, in the same change." above a table with columns `Status | Id | Severity | Title | Proof or reason`. Status is `[ ]` open, `[x]` fixed with proof (the commit and the test or run), or `[~]` accepted, with the reason.
+2. **Status**: the line "Whoever fixes a finding also updates its row here, in the same change." above a table with columns `Status | Id | Severity | Title | Proof or reason`. Status is `[ ]` open, `[x]` fixed with proof (the commit and the test or run), or `[~]` accepted, with the reason, or continued in a newer log, with its name.
 3. **Findings**: most severe first, in the finding format. Ids are `A1`, `A2` and so on, and stay fixed.
 4. **What works well.**
 5. **Top priorities**: at most three, in order.

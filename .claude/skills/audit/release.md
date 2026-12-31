@@ -18,7 +18,7 @@ Reuse the newest log of a type in `work/_current/` and `work/x-archive/audit/` (
 | Type             | A change here makes the log stale                                                                                                                                                                                                                                |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | correctness      | `front/src/engine/`, `front/src/analytics/`, `front/src/project/`, `front/src/storage/`, `front/src/screens/reports/`, `front/src/ui/format.ts`, `front/fixtures/`, `.claude/skills/audit/correctness.md` |
-| privacy-security | every file under `front/src/`, `front/csp.ts`, `front/index.html`, `front/vite.config.ts`, `front/eslint.config.mjs`, `front/lint/`, `front/scripts/`, `front/public/`, `front/package.json`, `package.json`, `package-lock.json`, `.github/workflows/`, `ship/`, `.claude/skills/audit/privacy-security.md` |
+| privacy-security | every file under `front/src/`, `front/csp.ts`, `front/index.html`, `front/vite.config.ts`, `front/eslint.config.mjs`, `front/lint/`, `front/scripts/`, `front/public/`, `front/package.json`, `package.json`, `package-lock.json`, `.github/`, `ship/`, `.claude/skills/audit/privacy-security.md` |
 | performance      | every file under `front/src/`, `front/fixtures/`, `front/vite.config.ts`, `front/scripts/`, `front/package.json`, `package.json`, `package-lock.json`, `.claude/skills/audit/performance.md` |
 | ux-ui            | `front/src/screens/`, `front/src/ui/`, `front/src/app/`, `front/src/project/`, `front/src/assets/`, `front/src/style.css`, `front/src/engine/limits.ts`, `front/index.html`, `front/public/`, `front/fixtures/`, `.claude/skills/audit/ux-ui.md` |
 | maintainability  | every tracked file, including `.claude/skills/audit/maintainability.md`                                                                                                                                                                                                                                               |
@@ -47,4 +47,6 @@ Path: `work/_current/yyyy-mm-dd-audit-release.md`. Link it from `work/log_select
    - Not ready (pending owner): no other blocker, but an open High still has an empty `Owner:` or `Due:` (for example in a run where the owner is not asked). It becomes Ready with conditions when both are filled.
    - Ready with conditions: other open Highs. Each has an owner and a date.
    - Ready: no open Critical or High.
+   - Below the verdict, write the commit it is for. A later commit needs `/audit changes <that commit>` before the tag.
+   - Then list the operator checks of all logs that nobody has done, each once. At least: save a real project and open it again, in Chromium, Firefox and Safari. The agents test only one browser and cannot open or save a file, so the verdict does not cover these.
 4. **Log**: dated lines, newest last.
