@@ -1,5 +1,5 @@
 // Ready-made source profiles for common Finnish exports, equal to the v2 sample profiles in
-// fixtures/v2/config/source_file_reader (a test checks that). The import wizard offers them as starting points.
+// fixtures/v2/config/source_file_reader (a test checks that). The import offers them as starting points.
 import { defaultProfile } from "./profiles";
 import type { SourceProfile } from "./types";
 
@@ -34,7 +34,6 @@ export const PRESETS: SourceProfile[] = [
     name: "osingot",
     delimiter: "\\t",
     dateFormats: "%Y-%m-%d",
-    dayFirst: false,
     columns: one("Kirjauspäivä", "Summa", "Arvopaperi", "Tapahtumatyyppi"),
   }),
   preset({
@@ -51,7 +50,6 @@ export const PRESETS: SourceProfile[] = [
     name: "luottokortti",
     delimiter: ",",
     dateFormats: "%Y-%m-%d %H:%M:%S",
-    dayFirst: false,
     decimalSeparator: ".",
     columns: one("TransactionDate", "Amount", "Text", "Merchant Category"),
   }),
@@ -60,7 +58,6 @@ export const PRESETS: SourceProfile[] = [
     name: "penno",
     delimiter: ";",
     dateFormats: "%Y-%m-%d %H:%M:%S.%f|%Y-%m-%d %H:%M:%S",
-    dayFirst: false,
     decimalSeparator: ".",
     columns: one("Päivämäärä", "Summa", "Kategoria", "Selite"),
   }),
@@ -72,7 +69,6 @@ export const PRESETS: SourceProfile[] = [
     accountColumn: "account",
     delimiter: ",",
     dateFormats: "%Y-%m-%d",
-    dayFirst: false,
     decimalSeparator: ".",
     columns: one("date", "amount", "description", "info"),
   }),

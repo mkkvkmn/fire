@@ -7,7 +7,7 @@ FiRe tracks your household's finances. It runs in your browser, and your data ne
 ## How your data is handled
 
 - **No backend, no accounts.** The site is plain static files, built from this public repo.
-- **Data never leaves the browser.** Every file is read and processed in the tab. The page's content security policy has `connect-src 'none'`, so after it has loaded it cannot make network requests. The policy also allows only the site's own scripts (`script-src 'self'`), and the app escapes every value before it becomes markup, so no foreign code runs in the page. How to check this yourself: [ship/README.md](ship/README.md#checking-a-deployed-version).
+- **Data never leaves the browser.** Every file is read and processed in the tab. The page's content security policy has `connect-src 'none'`, so after it has loaded it makes no network requests. The policy also allows only the site's own scripts (`script-src 'self'`), and the app escapes every value before it becomes markup, so no foreign code runs in the page. How to check this yourself: [ship/README.md](ship/README.md#checking-a-deployed-version).
 - **Your data is one file you own.** A project is a single `*.fire.sqlite` file on your own machine. The browser keeps a working copy in its private storage, so you can close the tab and continue later; saving writes the file.
 
 ## What you get

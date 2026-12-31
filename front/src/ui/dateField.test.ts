@@ -11,6 +11,7 @@ describe("date field", () => {
   it("refuses dates that do not exist and other text", () => {
     expect(parseDateField("31.20.2026")).toBeNull();
     expect(parseDateField("29.2.2025")).toBeNull();
+    expect(parseDateField("2026-02-31")).toBeNull();
     expect(parseDateField("12/31/2026")).toBeNull();
     expect(parseDateField("")).toBeNull();
   });

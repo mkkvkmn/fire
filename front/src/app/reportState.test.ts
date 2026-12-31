@@ -37,7 +37,7 @@ describe("report state across projects", () => {
     const state = newState();
     state.set({ owner: "Ada" });
     state.drill = { filter: {} };
-    state.resetProject();
+    state.projectChanged(true);
     expect(state.filters.owner).toBe("");
     expect(state.drill).toBeNull();
     expect(JSON.parse(store.get("fire.reportFilters")!).owner).toBe("");
@@ -46,7 +46,7 @@ describe("report state across projects", () => {
   it("resets the custom period on a project change, and keeps the preset", () => {
     const state = newState();
     state.set({ preset: "custom", custom: { from: "2024-01", to: "2024-06" } });
-    state.resetProject();
+    state.projectChanged(true);
     expect(state.filters.custom).toEqual({ from: "", to: "" });
     expect(state.filters.preset).toBe("custom");
     expect(JSON.parse(store.get("fire.reportFilters")!).custom).toEqual({ from: "", to: "" });
@@ -55,15 +55,15 @@ describe("report state across projects", () => {
   it("keeps the other filters on a project change", () => {
     const state = newState();
     state.set({ vs: "none" });
-    state.resetProject();
+    state.projectChanged(true);
     expect(state.filters.vs).toBe("none");
   });
 
-  it("a new ReportState reads the stored owner, and resetProject clears it", () => {
+  it("a new ReportState reads the stored owner, and a fresh project clears it", () => {
     newState().set({ owner: "Ada" });
     const reloaded = newState();
     expect(reloaded.filters.owner).toBe("Ada");
-    reloaded.resetProject();
+    reloaded.projectChanged(true);
     expect(reloaded.filters.owner).toBe("");
   });
 

@@ -3,7 +3,7 @@
 // (description, info, account), which change when a file profile maps other columns to them.
 import type { LedgerRow } from "./types";
 
-export type ChangedField = "class" | "category" | "subCategory" | "amount" | "date" | "owner" | "description" | "info" | "account";
+type ChangedField = "class" | "category" | "subCategory" | "amount" | "date" | "owner" | "description" | "info" | "account";
 
 export interface RowChange {
   rowId: string;
@@ -12,7 +12,7 @@ export interface RowChange {
   fields: ChangedField[];
 }
 
-export interface MonthSummary {
+interface MonthSummary {
   month: string;
   added: number;
   removed: number;

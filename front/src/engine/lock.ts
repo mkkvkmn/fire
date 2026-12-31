@@ -16,7 +16,7 @@ export function previousMonth(today: Date): string {
   return m === 0 ? `${y - 1}-12` : `${y}-${String(m).padStart(2, "0")}`;
 }
 
-export interface LockMerge {
+interface LockMerge {
   /** Stored rows of locked months plus computed rows of open months. */
   ledger: LedgerRow[];
   /** Computed rows in locked months whose transaction the stored ledger does not have. */
@@ -77,13 +77,13 @@ export function mergeLocked(
 }
 
 /** The mark of a held row that the current settings no longer give at all. */
-export const HELD_GONE = "-";
+const HELD_GONE = "-";
 
 /**
  * A short mark of what a report shows of a row. A held row waits as long as the settings give it
  * this same result: a save that changes the result shows the row in its own preview, and frees it.
  */
-export function rowMark(r: LedgerRow): string {
+function rowMark(r: LedgerRow): string {
   const text = [r.month, r.date, r.class, r.category, r.subCategory, r.owner, r.account, r.description, r.info, r.amount.toFixed(4)].join(
     "\u0001",
   );

@@ -3,14 +3,23 @@
 // single rows, a preview of every staged row, and Tuo rivit). Nothing is written to the project's
 // rows before Tuo rivit; rules and file profiles are saved as they are made.
 import { ask } from "../../ui/dialog";
-import { matchesSearch, visibleGroups, type ClassifiedLine, type FlowStep, type ImportFlow, type RowGroup } from "../../app/importFlow";
+import {
+  matchesSearch,
+  visibleGroups,
+  type ClassifiedLine,
+  type ClassifiedLists,
+  type FlowStep,
+  type ImportFlow,
+  type RowGroup,
+} from "../../app/importFlow";
 import type { Session } from "../../app/session";
 import { amountMatchOf, type Categorizable } from "../../engine/categorize";
 import type { AmountMatch, Fix, FixPart, LedgerRow, Rule, SourceRow } from "../../engine/types";
 import type { RuleOrigin } from "../settingsScreen";
-import { acceptLate, decideDuplicates, deleteFix, dropInvalid, ignoreLate, members, updateProfile } from "../../project/service";
+import { acceptLate, decideDuplicates, deleteFix, dropInvalid, ignoreLate, members, newerRow, updateProfile } from "../../project/service";
 import type { Project } from "../../storage/project";
 import { pickWithInput } from "../../storage/projectFile";
+import { runBusy } from "../../ui/busy";
 import { bindCombos, combo, type ComboOption } from "../../ui/combo";
 import { categoryOptions } from "../../ui/reserved";
 import { RESERVED_PATHS } from "../../engine/reserved";
@@ -18,13 +27,13 @@ import { listOrMigration } from "../../project/categories";
 import { dupSection, invalidSection, lateSection, orphanSection, ownerSection } from "./checks";
 import { formatCount, formatDate, formatInput, formatMoney } from "../../ui/format";
 import { CLASSES, CLASS_LABEL, classification } from "../../ui/classification";
-import { html, raw } from "../../ui/html";
+import { html, option, raw } from "../../ui/html";
 import { rowCutWarning } from "../../ui/rowCut";
 import { parseNumber } from "../../ui/numberField";
 import { icon } from "../../ui/icons";
 import { stepper, STEP_LABEL, type ShellContext } from "../../ui/shell";
 import { fmt, plural, t, type TextKey } from "../../ui/texts";
-import { refocusShowMore, showMoreFoot } from "../../ui/showMore";
+import { RECENT_FILES, refocusShowMore, showMoreFoot } from "../../ui/showMore";
 import { showToast } from "../../ui/toast";
 import { keepTableRoles } from "../../ui/tableRoles";
 import { countOpenFiles, fileProblemText, ProfileEditor, type Role } from "./profileEditor";
@@ -385,11 +394,10 @@ export class ImportScreen {
     if (more) more.hidden = q !== "";
   }
 
-  private next(to: FlowStep | "done", back?: FlowStep): string {
+  private next(to: FlowStep, back?: FlowStep): string {
     const counts = this.ctx!.counts;
     const here = this.ctx!.step;
     const b = back ? html`<a class="btn" href="#/import/${back}">${raw(icon("arrowL"))}${t("back")}</a>` : "";
-    if (to === "done") return "";
     const n = counts[here];
     return html`<div class="actions flow-next import-bar">
       ${raw(b)}<span class="grow"></span>
@@ -469,7 +477,7 @@ export class ImportScreen {
     });
   }
 
-  private saveEditor(): void {
+  private saveEditor(button: HTMLButtonElement): void {
     const e = this.editor;
     if (!e || e.ed.problem()) return;
     const wrong = e.ed.fieldProblem();
@@ -480,6 +488,10 @@ export class ImportScreen {
       input?.scrollIntoView({ block: "center" });
       return;
     }
+    runBusy(button, () => this.storeProfile(e));
+  }
+
+  private storeProfile(e: NonNullable<ImportScreen["editor"]>): void {
     if (e.key === -1) {
       const profile = structuredClone(e.ed.draft);
       if (profile.id !== e.profileId) profile.id = e.profileId!;
@@ -491,7 +503,12 @@ export class ImportScreen {
       if (res)
         showToast(
           t("profileSavedTitle"),
-          fmt("profileUpdated", { n: res.reread }) + (res.orphanedFixes > 0 ? ` ${fmt("orphanedFixes", { n: res.orphanedFixes })}` : ""),
+          [
+            res.reread > 0 ? fmt("profileReread", { n: res.reread }) : "",
+            res.orphanedFixes > 0 ? fmt("orphanedFixes", { n: res.orphanedFixes }) : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
         );
       // back where the editor was opened from
       location.hash = this.profileBack.href;
@@ -630,9 +647,9 @@ export class ImportScreen {
           ${raw(showMoreFoot(shown.length, matching, "showingGroups", ["imp", "moreGroups"]))}
         </section>`
       : "";
-    const newLines = this.flow.classifiedLines(groups);
+    const lists = this.flow.classifiedLines(groups);
     // the new rows first, open while they are few and nothing waits; the rows the project already has after them, closed
-    const classified = this.classifiedCard(newLines) + this.oldCard(this.flow.oldLines);
+    const classified = this.classifiedCard(lists.lines) + this.oldCard(lists);
     return html`${raw(todo)}${raw(info)}${raw(classified)}${raw(table)}${raw(this.next("fixes", "files"))}`;
   }
 
@@ -703,16 +720,15 @@ export class ImportScreen {
   }
 
   /** The rows of the files that the project already has: closed until asked, with a line for the rows no rule decides. */
-  private oldCard(lines: ClassifiedLine[]): string {
-    if (lines.length === 0) return "";
-    const a = this.flow.alreadyStats;
+  private oldCard({ oldLines, already: a }: ClassifiedLists): string {
+    if (oldLines.length === 0) return "";
     // where the rows that are not in the list went, so the numbers add up with the callout above
     const notes = [
       a.fixed ? plural(a.fixed, "classifiedAlsoFixedOne", "classifiedAlsoFixed", { n: formatCount(a.fixed) }) : "",
       a.out ? plural(a.out, "classifiedAlsoOutOne", "classifiedAlsoOut", { n: formatCount(a.out) }) : "",
       a.other ? plural(a.other, "classifiedAlsoOtherOne", "classifiedAlsoOther", { n: formatCount(a.other) }) : "",
     ].filter(Boolean);
-    return this.linesCard(lines, {
+    return this.linesCard(oldLines, {
       attr: "data-classified-old",
       title: "classifiedOldTitle",
       open: this.showOld,
@@ -801,8 +817,8 @@ export class ImportScreen {
    */
   private openRule(key: string, ruleId = ""): void {
     const before = this.flow.ordered(this.flow.data().groups);
-    const lines = ruleId ? [...this.flow.classifiedLines(before), ...this.flow.oldLines] : [];
-    const done = lines.find((l) => l.group.key === key && l.rule.id === ruleId)?.group;
+    const lists = ruleId ? this.flow.classifiedLines(before) : null;
+    const done = [...(lists?.lines ?? []), ...(lists?.oldLines ?? [])].find((l) => l.group.key === key && l.rule.id === ruleId)?.group;
     const g = done ?? before.find((x) => x.key === key);
     if (!g) return;
     this.ruleFor = { key, id: ruleId, act: "ruleOpen", index: before.indexOf(g) };
@@ -1038,7 +1054,7 @@ export class ImportScreen {
           /></label>
           <select data-pfile aria-label="${t("colFile")}">
             <option value="">${t("allFiles")}</option>
-            ${raw(files.map((f) => html`<option value="${f}" ${raw(f === this.fileFilter ? "selected" : "")}>${f}</option>`).join(""))}
+            ${raw(files.map((f) => option(f, f, f === this.fileFilter)).join(""))}
           </select>
           <div class="seg sm">${raw(seg)}</div>
         </div>
@@ -1114,7 +1130,6 @@ export class ImportScreen {
   }
 
   private fixForm(r: LedgerRow): string {
-    const opt = (v: string, label: string, sel: boolean) => html`<option value="${v}" ${raw(sel ? "selected" : "")}>${label}</option>`;
     return html`<div class="rule-form exception-row" data-fix-form>
       <div class="field">
         ${t("rowLabel")}
@@ -1124,7 +1139,7 @@ export class ImportScreen {
       </div>
       <label class="field"
         >${t("fieldClass")}<select data-rule-class data-fixf="class">
-          ${raw(CLASSES.map((c) => opt(c, t(CLASS_LABEL[c]!), (r.class || "menot") === c)).join(""))}
+          ${raw(CLASSES.map((c) => option(c, t(CLASS_LABEL[c]!), (r.class || "menot") === c)).join(""))}
         </select></label
       >
       <div class="field">
@@ -1142,7 +1157,6 @@ export class ImportScreen {
   }
 
   private splitForm(r: LedgerRow): string {
-    const opt = (v: string, label: string, sel: boolean) => html`<option value="${v}" ${raw(sel ? "selected" : "")}>${label}</option>`;
     const ms = members(this.project);
     const total = r.amountOriginal;
     const sum = this.parts.reduce((a, p) => a + p.amount, 0);
@@ -1164,7 +1178,7 @@ export class ImportScreen {
             <label class="field"
               ><span class="part-label ${i === 0 ? "" : "repeat"}">${t("fieldClass")}</span
               ><select data-rule-class data-partf="class" data-i="${i}" aria-label="${t("fieldClass")}">
-                ${raw(CLASSES.map((c) => opt(c, t(CLASS_LABEL[c]!), p.class === c)).join(""))}
+                ${raw(CLASSES.map((c) => option(c, t(CLASS_LABEL[c]!), p.class === c)).join(""))}
               </select></label
             >
             <div class="field">
@@ -1178,7 +1192,7 @@ export class ImportScreen {
             <label class="field"
               ><span class="part-label ${i === 0 ? "" : "repeat"}">${t("memberLabel")}</span
               ><select data-partf="owner" data-i="${i}" aria-label="${t("memberLabel")}">
-                ${raw(opt("", t("asAccount"), !p.owner) + ms.map((m) => opt(m, m, p.owner === m)).join(""))}
+                ${raw(option("", t("asAccount"), !p.owner) + ms.map((m) => option(m, m, p.owner === m)).join(""))}
               </select></label
             >
             <button
@@ -1317,7 +1331,7 @@ export class ImportScreen {
         this.root.querySelector<HTMLElement>('select[data-pf="use"]')?.focus();
         break;
       case "saveProfile":
-        this.saveEditor();
+        this.saveEditor(b);
         break;
       case "ruleOpen":
         this.openRule(b.dataset.g ?? "", b.dataset.id ?? "");
@@ -1362,8 +1376,7 @@ export class ImportScreen {
       case "dupDrop": {
         const g = this.flow.data().review?.duplicateGroups[Number(b.dataset.i)];
         if (!g) return;
-        const newest = [...g].sort((x, y) => y.sourceFile.localeCompare(x.sourceFile))[0]!;
-        this.session.change((proj) => decideDuplicates(proj, g, b.dataset.imp === "dupDrop" ? new Set([newest.txId]) : new Set()));
+        this.session.change((proj) => decideDuplicates(proj, g, new Set(b.dataset.imp === "dupDrop" ? [newerRow(proj, g).txId] : [])));
         break;
       }
       case "allFiles":
@@ -1451,7 +1464,7 @@ export class ImportScreen {
         break;
       }
       case "commit":
-        this.commit();
+        runBusy(b, () => this.commit());
         break;
     }
   }
@@ -1568,8 +1581,5 @@ export class ImportScreen {
     if (pattern) pattern.textContent = ed.patternNote();
   }
 }
-
-/** Imported files shown before "show all". */
-const RECENT_FILES = 10;
 
 const QUICK_LABEL: Record<Quick, TextKey> = { all: "quickAllRows", fixed: "quickFixed", dup: "quickDuplicates", late: "quickLate" };

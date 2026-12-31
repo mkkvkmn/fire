@@ -38,5 +38,8 @@ jobs:
       - name: No high or critical advisories in the app
         run: npm audit --audit-level=high
 
+      - name: No high or critical advisories in the lint tools
+        run: npm audit --audit-level=high --prefix front/lint
+
       - name: Build and check the output
         run: npm run build

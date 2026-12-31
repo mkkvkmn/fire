@@ -3,7 +3,7 @@
 // and save by downloading the file.
 import { idbDelete, idbGet, idbSet } from "./idb";
 
-export const EXTENSION = ".fire.sqlite";
+const EXTENSION = ".fire.sqlite";
 const HANDLE_KEY = "projectFileHandle";
 
 interface PickerWindow {
@@ -52,7 +52,7 @@ export function canSaveInPlace(): boolean {
   return !writeBlocked() && typeof w.showOpenFilePicker === "function" && typeof w.showSaveFilePicker === "function";
 }
 
-export interface OpenedFile {
+interface OpenedFile {
   name: string;
   bytes: Uint8Array;
   handle: FileSystemFileHandle | null;
@@ -91,25 +91,21 @@ async function readPicked(handle: FileSystemFileHandle): Promise<OpenedFile | nu
 export async function pickProjectFile(): Promise<OpenedFile | null> {
   if (canSaveInPlace()) {
     const asked = performance.now();
-    let refused = false;
     try {
       const [handle] = await (window as unknown as PickerWindow).showOpenFilePicker!({ types: PICKER_TYPES, multiple: false });
       if (!handle) return null;
       const opened = await readPicked(handle);
       if (opened) return opened;
-      refused = true;
     } catch (e) {
       if (!isAbort(e)) throw e;
       // A person cannot cancel a dialog this fast: the browser refused to show it (the Claude app's
       // pane does). Remember that, and use the plain file dialog now and from now on.
       if (performance.now() - asked > PICKER_REFUSED_MS) return null;
-      refused = true;
     }
-    if (refused) {
-      markWriteBlocked();
-      // the picker may have used up the click, and a file input cannot open without one
-      if (!hasUserActivation()) throw new OpenAgainError();
-    }
+    // refused, the dialog or the read
+    markWriteBlocked();
+    // the picker may have used up the click, and a file input cannot open without one
+    if (!hasUserActivation()) throw new OpenAgainError();
   }
   const file = await pickWithInput(`${EXTENSION},.sqlite`, false).then((f) => f[0] ?? null);
   return file

@@ -6,15 +6,13 @@ import { formatNumber } from "./format";
 import { html, raw } from "./html";
 import { t } from "./texts";
 
-export type SeriesRole = "tulot" | "menot" | "net" | "inv" | "sij" | "vrt" | "kassa" | "osingot" | "target" | "forecast";
+type SeriesRole = "tulot" | "menot" | "net" | "inv" | "sij" | "vrt" | "kassa" | "osingot" | "target" | "forecast";
 
 export interface Series {
   name: string;
   role: SeriesRole;
   kind: "bar" | "line";
   values: (number | null)[];
-  /** false: no value labels. By default bars get them when every label fits above its bar. */
-  labels?: boolean;
   /** Bars with the same key stack in one slot (positive values up, negative down). */
   stack?: string;
   /** Dashed line. */
@@ -25,7 +23,7 @@ export interface Series {
   axis?: "right";
 }
 
-export interface ChartSpec {
+interface ChartSpec {
   title: string;
   categories: string[];
   /** Shorter axis labels (defaults to the categories). */
@@ -45,44 +43,44 @@ export interface ChartSpec {
   marker?: { index: number; label: string };
   /** Show the title above the chart (default true). */
   caption?: boolean;
-  /** More tooltip lines for a category, after the series values. */
-  tipExtra?: (i: number) => string[];
   /** Tooltip line for a stack's total, by stack key (e.g. "Varat yhteensä"). */
   stackTotals?: Record<string, string>;
   /** Columns can be picked (a click carries data-pick="<index>"); the picked one is highlighted. */
   pick?: { selected: number | null };
 }
 
-/** Page width up to which charts are drawn narrow, and what the page and card padding take from it (style.css, phone rules). */
-const PHONE_MAX = 600;
-const PHONE_CHROME = 82;
+/** The width a chart over the whole page is drawn at when there is room for it. */
+export const CHART_WIDTH = 1000;
 
-/** The media query for the same width: the app re-renders when it flips, so the charts get the other viewBox width (main.ts). */
-export const PHONE_QUERY = `(max-width: ${PHONE_MAX}px)`;
+/** The page width up to which the sidebar is a bar on top, and what the page and card padding, and the sidebar, take of the width (style.css, .shell). */
+const BAR_MAX = 820;
+const BAR_CHROME = 82;
+const SIDE_CHROME = 378;
 
-/** Whether a route draws charts, so a change of the phone query redraws it. Others hold typed input (editors, forms, staged files) that a redraw would lose. */
+/** Whether a route draws charts, so a change of the page width redraws it. Others hold typed input (editors, forms, staged files) that a redraw would lose. */
 export function drawsCharts(route: string): boolean {
   return route === "overview";
 }
 
 /**
- * Whether a change of the phone query redraws the page now. Not while a Dashboard FiRe input
+ * Whether a change of the page width redraws the page now. Not while a Dashboard FiRe input
  * (`[data-fire]`, overview.ts) has the focus: it saves only on change, so a redraw would lose the
  * typed value; its commit on blur redraws at the new width anyway.
  */
-export function redrawOnPhoneChange(route: string, focused: { matches(selector: string): boolean } | null): boolean {
+export function redrawOnResize(route: string, focused: { matches(selector: string): boolean } | null): boolean {
   return drawsCharts(route) && !focused?.matches("[data-fire]");
 }
 
-/** The viewBox width: the chart's own, or at phone width the room the chart gets, so its text renders at 1:1 and stays readable. */
+/** The viewBox width: the chart's own, or the room the chart gets when that is less, so its text renders at 1:1 and stays readable. */
 export function chartWidth(wanted: number, viewport: number | undefined = globalThis.innerWidth): number {
-  return viewport !== undefined && viewport <= PHONE_MAX ? Math.max(240, viewport - PHONE_CHROME) : wanted;
+  if (viewport === undefined) return wanted;
+  return Math.min(wanted, Math.max(240, viewport - (viewport <= BAR_MAX ? BAR_CHROME : SIDE_CHROME)));
 }
 
 const PAD = { t: 14, r: 12, b: 30, l: 50 };
 
 /** Smallest of 1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10 x 10^n at or above v (four even ticks). */
-export function niceMax(v: number): number {
+function niceMax(v: number): number {
   if (v <= 0) return 0;
   const p = 10 ** Math.floor(Math.log10(v));
   const step = [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((s) => s * p >= v - 1e-9) ?? 10;
@@ -90,7 +88,7 @@ export function niceMax(v: number): number {
 }
 
 /** Short axis numbers: 7,5k / 1,2M. */
-export function compact(v: number): string {
+function compact(v: number): string {
   const a = Math.abs(v);
   const nf = (n: number, digits: number) => formatNumber(n, { digits, trim: true });
   if (a >= 1e6) return `${nf(v / 1e6, 1)}M`;
@@ -193,7 +191,6 @@ export function renderChart(spec: ChartSpec): string {
         if (parts.length > 1) lines.push(`${name}: ${spec.format(parts.reduce((a, x) => a + (x.values[i] as number), 0))}`);
       }
     });
-    lines.push(...(spec.tipExtra?.(i) ?? []));
     return lines.join("\n");
   };
   // hover areas over whole columns, behind the marks
@@ -240,11 +237,10 @@ export function renderChart(spec: ChartSpec): string {
     });
   });
   // value labels: one per slot and category (a stack shows its total), only when every one fits
-  const wanted = bars.filter((s) => s.labels !== false);
-  if (wanted.length) {
+  if (bars.length) {
     const items: { x: number; v: number }[] = [];
     slotKeys.forEach((_, k) => {
-      const members = wanted.filter((s) => slotOf(s) === k);
+      const members = bars.filter((s) => slotOf(s) === k);
       if (!members.length) return;
       for (let i = 0; i < n; i++) {
         const [pos, neg, count] = totals[k]![i]!;

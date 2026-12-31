@@ -6,7 +6,7 @@ import { html, raw } from "./html";
 import { icon } from "./icons";
 import { t } from "./texts";
 
-export interface DrawerOptions {
+interface DrawerOptions {
   title: string;
   /** The editor's fields, as markup. */
   body: string;
@@ -22,7 +22,7 @@ export interface DrawerOptions {
 }
 
 /** The drawer open on the page shown now (a hidden screen keeps its drawer for when it shows again). */
-export function openDrawer(): HTMLElement | null {
+function openDrawer(): HTMLElement | null {
   return [...document.querySelectorAll<HTMLElement>(".drawer")].find((d) => !d.closest("[hidden]")) ?? null;
 }
 

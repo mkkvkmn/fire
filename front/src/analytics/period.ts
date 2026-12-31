@@ -82,8 +82,3 @@ function presetPeriod(preset: Preset, firstMonth: string, lastMonth: string, cus
       };
   }
 }
-
-/** Month label as in the report: `2024/KK01`. */
-export function monthLabel(month: string): string {
-  return `${month.slice(0, 4)}/KK${month.slice(5, 7)}`;
-}

@@ -4,13 +4,13 @@ import { categorizeRow, compileRules, type CompiledRule } from "../engine/catego
 import { decisionKey, findDuplicateGroups, findPossibleDuplicates, isCandidatePair, type DuplicateCandidate } from "../engine/duplicates";
 import { diffLedger, type LedgerDiff } from "../engine/diff";
 import { applyHeld, heldGroup, heldGroups, holdDifferences, isLocked, mergeLocked, releaseHeld } from "../engine/lock";
-import { ledgerRowId } from "../engine/ids";
+import { assignIds, ledgerRowId, storedIds } from "../engine/ids";
 import { processRows, type PipelineConfig, type PipelineResult } from "../engine/pipeline";
 import { readSourceRows, readTable, tableRecords, type RowProblem } from "../engine/read";
 import { matchProfile, missingColumns, normalizeRow } from "../engine/profiles";
 import { applyFix } from "../engine/fix";
 import { withTargetId } from "../engine/targets";
-import type { Fix, LedgerRow, NormalizedFields, Rule, SourceProfile, SourceRow } from "../engine/types";
+import type { Fix, LedgerRow, NormalizedFields, SourceProfile, SourceRow } from "../engine/types";
 import type { Project } from "../storage/project";
 import { syncCategories } from "./categories";
 
@@ -20,8 +20,6 @@ export interface ImportSummary {
   added: number;
   /** Rows recognised as already in the project (an overlapping or repeated export). */
   alreadyImported: number;
-  /** Those rows, so the user can add them anyway (forceAdd). */
-  alreadyImportedRows: SourceRow[];
   problems: RowProblem[];
   possibleDuplicates: DuplicateCandidate[];
 }
@@ -53,7 +51,7 @@ export function preferProfile(project: Project, profileId: string, fileName: str
 }
 
 /** What moving a profile's imported files to another profile would do. */
-export interface ProfileMoveCheck {
+interface ProfileMoveCheck {
   files: number;
   rows: number;
   /**
@@ -68,7 +66,7 @@ const FIELDS: (keyof NormalizedFields)[] = ["date", "account", "description", "i
 /**
  * Checks that the imported files of one profile can move to another with no change to any row: the
  * target reads each file, finds every stored row in it, and gives each row the same date, account,
- * description, info and amount. The account is part of a row's id, so the ids stay too.
+ * description, info and amount. The account is part of a row's content hash, so that stays too.
  */
 export function checkProfileMove(project: Project, fromId: string, toId: string): ProfileMoveCheck {
   const profiles = project.getProfiles();
@@ -132,22 +130,15 @@ export function moveProfileFiles(project: Project, fromId: string, toId: string)
 }
 
 /** Reads a file with a profile and stores the file and its new rows. Does not rebuild the ledger. */
-export function importFile(
-  project: Project,
-  fileName: string,
-  bytes: Uint8Array,
-  profile: SourceProfile,
-  opts: { forceAdd?: boolean } = {},
-): ImportSummary {
+export function importFile(project: Project, fileName: string, bytes: Uint8Array, profile: SourceProfile): ImportSummary {
   saveProfile(project, profile);
   const table = readTable(fileName, bytes, profile);
-  const result = readSourceRows(fileName, table, profile, project.hashCounts(), opts);
-  const existingRows = result.rows.length > 0 ? project.getSourceRows() : [];
+  const existingRows = project.getSourceRows();
+  const result = readSourceRows(fileName, table, profile, storedIds(existingRows));
   const decided = new Set(project.getDuplicateDecisions().keys());
   project.transaction(() => {
     if (result.rows.length > 0) {
-      const file = project.addSourceFile(fileName, bytes, profile.id);
-      project.addRawRows(file.id, result.rows);
+      project.addRawRows(project.addSourceFile(fileName, bytes, profile.id), result.rows);
     }
   });
   return {
@@ -155,7 +146,6 @@ export function importFile(
     profileId: profile.id,
     added: result.rows.length,
     alreadyImported: result.alreadyImported.length,
-    alreadyImportedRows: result.alreadyImported,
     problems: result.problems,
     possibleDuplicates: findPossibleDuplicates(result.rows, existingRows, decided),
   };
@@ -184,7 +174,7 @@ export function droppedTxIds(project: Project, rows: readonly SourceRow[] = proj
 }
 
 /** Late rows the user chose to leave out of their locked month (decision key `late:<txId>`). */
-export function ignoredLateTxIds(project: Project): Set<string> {
+function ignoredLateTxIds(project: Project): Set<string> {
   const out = new Set<string>();
   for (const key of project.getDuplicateDecisions().keys()) {
     if (key.startsWith(LATE_PREFIX)) out.add(key.slice(LATE_PREFIX.length));
@@ -212,7 +202,7 @@ export function processProject(project: Project, rows: SourceRow[] = project.get
   });
 }
 
-export interface LedgerUpdate {
+interface LedgerUpdate {
   result: PipelineResult;
   /** The ledger to store: locked months as stored, open months computed. */
   ledger: LedgerRow[];
@@ -348,19 +338,17 @@ export function ignoreLate(project: Project, txIds: Iterable<string>): void {
 }
 
 /** Read options decide which columns a file has; changing them needs the stored files re-read. */
-export function readOptionsChanged(a: SourceProfile, b: SourceProfile): boolean {
+function readOptionsChanged(a: SourceProfile, b: SourceProfile): boolean {
   return (
     a.encoding !== b.encoding ||
     a.delimiter !== b.delimiter ||
     a.skipRows !== b.skipRows ||
     a.sheet !== b.sheet ||
-    (a.preprocessor ?? "") !== (b.preprocessor ?? "") ||
-    a.account !== b.account ||
-    (a.accountColumn ?? "") !== (b.accountColumn ?? "")
+    (a.preprocessor ?? "") !== (b.preprocessor ?? "")
   );
 }
 
-export interface ProfileUpdate {
+interface ProfileUpdate {
   /** Files re-read from their stored bytes because the read options changed. */
   reread: number;
   /** Fixes whose transaction no longer exists after the re-read. */
@@ -368,26 +356,48 @@ export interface ProfileUpdate {
 }
 
 /**
- * Saves an edited profile. Mapping changes only re-derive fields from the stored columns. When read
- * options change, the files of this profile are re-read from their stored bytes (their rows, and
- * so their ids, may change), then the ledger is rebuilt. The save shows no preview, so after a mapping
- * change a row that waited goes on waiting, now for this change too.
+ * Saves an edited profile. Mapping changes, a new account name among them, only re-derive fields from
+ * the stored columns, and the rows keep their ids. When read options change, the files of this profile
+ * are re-read from their stored bytes in import order: a row that reads the same stays with its id, and a
+ * row that two of the files share is there once. Then the ledger is rebuilt. The save shows no preview, so
+ * after a mapping change a row that waited goes on waiting, now for this change too.
  */
 export function updateProfile(project: Project, profile: SourceProfile): ProfileUpdate {
   const before = project.getProfiles().find((p) => p.id === profile.id);
   let reread = 0;
   project.transaction(() => {
     saveProfile(project, profile);
+    if (before && (before.account !== profile.account || (before.accountColumn ?? "") !== (profile.accountColumn ?? ""))) {
+      // numbered over the whole project: another profile can have the same row under the new name, and both stay
+      const rows = project.getSourceRows();
+      const ids = assignIds(
+        rows.map((r) => ({ account: r.fields.account, columns: r.columns })),
+        new Map(),
+      );
+      project.setContentHashes(rows.map((r, i) => ({ txId: r.txId, contentHash: ids[i]!.hash, occurrence: ids[i]!.occurrence })));
+    }
     if (before && readOptionsChanged(before, profile)) {
       const files = project.getSourceFiles().filter((f) => f.profileId === profile.id);
+      const stored = project.getSourceRows();
       for (const f of files) project.deleteRawRows(f.id);
+      const others = project.getSourceRows();
+      const kept = new Set(others.map((r) => r.txId));
+      const own = new Map(stored.filter((r) => !kept.has(r.txId)).map((r) => [r.txId, r]));
+      // the profile's own rows first: a row it had stays its row, also when another profile has the same
+      const existing = storedIds([...own.values(), ...others]);
       for (const f of files) {
         const bytes = project.getSourceFileBytes(f.id);
         if (!bytes) continue;
-        const rows = readSourceRows(f.name, readTable(f.name, bytes, profile), profile, project.hashCounts(), {
-          forceAdd: true,
-        }).rows;
-        project.addRawRows(f.id, rows);
+        const read = readSourceRows(f.name, readTable(f.name, bytes, profile), profile, existing);
+        const fresh = new Map(read.rows.map((r) => [r.txId, r]));
+        const back: SourceRow[] = [];
+        for (const txId of read.txIds) {
+          const row = fresh.get(txId) ?? own.get(txId);
+          if (row) back.push(row);
+          own.delete(txId);
+        }
+        project.addRawRows(f.id, back);
+        storedIds(read.rows, existing);
         reread++;
       }
     } else {
@@ -436,10 +446,6 @@ export function reviewData(project: Project): ReviewData {
   };
 }
 
-export function reviewCount(d: ReviewData): number {
-  return d.uncategorized.length + d.late.length + d.invalid.length + d.duplicateGroups.length + d.failedFixes.length;
-}
-
 /** Lets the rows of these transactions wait no more: the user has decided about them. */
 export function freeHeld(project: Project, txIds: Iterable<string>): void {
   const held = project.getSettings().held;
@@ -458,17 +464,6 @@ function lockedTxIds(project: Project): Set<string> {
   );
 }
 
-/** Appends a rule (or replaces one with the same id) and rebuilds the ledger. */
-export function addRule(project: Project, rule: Rule): void {
-  const rules = project.getRules().filter((r) => r.id !== rule.id);
-  project.setRules([...rules, rule]);
-  rebuildLedger(project);
-}
-
-/**
- * Records decisions for a group of possible duplicates: every row in `drop` leaves the ledger,
- * every other pair in the group is marked as distinct rows.
- */
 /**
  * Leaves unreadable rows out for good (a broken value in the source file). They stay stored, like
  * dropped duplicates, but no longer show as rows to check.
@@ -543,6 +538,18 @@ export function deletedTransactions(project: Project): SourceRow[] {
     .sort((a, b) => (b.fields.date ?? "").localeCompare(a.fields.date ?? ""));
 }
 
+/** The row of a group of possible duplicates that "Leave out the newer one" drops: of the file imported last. */
+export function newerRow(project: Project, group: SourceRow[]): SourceRow {
+  // the stored rows are in the order of their files; a file name does not tell, as a bank can use one for every export
+  const place = new Map(project.getSourceRows().map((r, i) => [r.txId, i]));
+  const at = (r: SourceRow) => place.get(r.txId) ?? -1;
+  return group.reduce((newest, r) => (at(r) > at(newest) ? r : newest));
+}
+
+/**
+ * Records decisions for a group of possible duplicates: every row in `drop` leaves the ledger,
+ * every other pair in the group is marked as distinct rows.
+ */
 export function decideDuplicates(project: Project, group: SourceRow[], drop: ReadonlySet<string>): void {
   project.transaction(() => {
     for (let i = 0; i < group.length; i++) {
@@ -584,7 +591,7 @@ const CLASS_FIELDS = ["class", "category", "subCategory"] as const;
 export function originalValues(row: SourceRow, rules: CompiledRule[]): FixValues {
   const f = row.fields;
   const amount = f.amount ?? 0;
-  const cat = categorizeRow(rules, { account: f.account, description: f.description, info: f.info, amount });
+  const cat = categorizeRow(rules, { ...f, amount });
   return {
     date: f.date ?? "",
     description: f.description,
@@ -700,7 +707,7 @@ export function setTransactionFix(project: Project, txId: string, fix: Fix | nul
 }
 
 /** What a bulk edit sets on each chosen transaction; a field left out stays as it is. */
-export interface BulkChange {
+interface BulkChange {
   description?: string;
   /** With a class, the category and subcategory are set too. */
   class?: string;

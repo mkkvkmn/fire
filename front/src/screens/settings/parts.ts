@@ -10,8 +10,8 @@ import { RESERVED } from "../../engine/reserved";
 import { reservedLabel, reservedWhat } from "../../ui/reserved";
 import { fmt, t } from "../../ui/texts";
 
-export /** What a fix changes, as "field: before → after" lines; before is the transaction without fixes. */
-function fixChanges(f: Fix, orig: FixValues | null): string {
+/** What a fix changes, as "field: before → after" lines; before is the transaction without fixes. */
+export function fixChanges(f: Fix, orig: FixValues | null): string {
   // v2 fixes often repeat fields as they were; only real changes are shown
   const line = (label: string, before: string, after: string) =>
     before.toLowerCase() === after.toLowerCase()
@@ -82,8 +82,8 @@ export function reservedNames(p: Project): string {
   </details>`;
 }
 
-export /** An (i) that explains while hovered (or focused by keyboard): a title line and paragraphs. */
-function infoPop(title: string, lines: string[]): string {
+/** An (i) that explains while hovered (or focused by keyboard): a title line and paragraphs. */
+export function infoPop(title: string, lines: string[]): string {
   const id = `pop-${title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`;
   return html`<span class="info-pop" tabindex="0" aria-label="${title}" aria-describedby="${id}"
     >${raw(icon("info"))}

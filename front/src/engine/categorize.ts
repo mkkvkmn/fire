@@ -6,10 +6,11 @@ export interface Categorizable {
   account: string;
   description: string;
   info: string;
-  amount: number;
+  /** null: the amount could not be read, and no rule matches. */
+  amount: number | null;
 }
 
-export interface Category {
+interface Category {
   ruleId: string;
   class: string;
   category: string;
@@ -18,6 +19,22 @@ export interface Category {
 
 export function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** One character of a pattern: a plain or escaped one, or a class ([a-z]). */
+const ATOM = String.raw`(?:\\.|\[(?:\\.|[^\]\\])*\]|[^\\()[\]|?*+{}])`;
+const SLOW_PATTERN = new RegExp(
+  String.raw`(?<!\\)\((?:\?:)?(?:(?:\\.|[^\\()])*\|)?(?:${ATOM}[?*])*${ATOM}(?:[+*]|\{\d+,\d*\})\??(?:${ATOM}[?*])*(?:\|(?:\\.|[^\\()])*)?\)(?:[+*]|\{\d+,\}|\{(?:\d+,)?\d\d+\})`,
+);
+
+/**
+ * True for a repeated group that is itself one repeated character, with only optional ones beside
+ * it: (a+)+, (\w+\s?)*, (\d+|x)+. A long text can be divided between the two repeats in so many ways
+ * that one test can block the page for minutes. Other slow patterns exist; this is the form that
+ * people write. Asked when a rule or a file name pattern is saved: a stored one still matches.
+ */
+export function isSlowPattern(pattern: string): boolean {
+  return SLOW_PATTERN.test(pattern);
 }
 
 /** The amount match that fits every row: "neg" or "pos" when they all share that sign, else "any" (a purchase and its refund). */
@@ -33,22 +50,17 @@ export function amountMatchOf(amounts: readonly (number | null)[]): AmountMatch 
  * of its amount (or `amountMatch`, when the draft stands for several rows).
  */
 export function ruleFromRow(row: Categorizable & { amountMatch?: AmountMatch }, id: string): Rule {
+  const amount = row.amount ?? 0;
   return {
     id,
     account: escapeRegex(row.account.trim()),
     description: escapeRegex(row.description.trim()),
     info: escapeRegex(row.info.trim()),
-    amount: row.amountMatch ?? (row.amount > 0 ? "pos" : row.amount < 0 ? "neg" : "zero"),
+    amount: row.amountMatch ?? (amount > 0 ? "pos" : amount < 0 ? "neg" : "zero"),
     class: "",
     category: "",
     subCategory: "",
   };
-}
-
-/** Next free numeric rule id. */
-export function nextRuleId(rules: Rule[]): string {
-  const max = rules.reduce((m, r) => (/^\d+$/.test(r.id) ? Math.max(m, Number(r.id)) : m), -1);
-  return String(max + 1);
 }
 
 /** Empty, "*" and ".*" all mean "match everything", as validate_categories does. */
@@ -63,7 +75,7 @@ export function normalizeAmountMatch(value: string): AmountMatch {
 }
 
 /** One field's condition of a rule: true when the text fits it. */
-export interface RulePattern {
+interface RulePattern {
   test(text: string): boolean;
 }
 
@@ -162,6 +174,7 @@ function amountMatches(match: AmountMatch, amount: number): boolean {
 
 export function ruleMatches(c: CompiledRule, row: Categorizable): boolean {
   return (
+    row.amount !== null &&
     (c.account === null || c.account.test(row.account)) &&
     (c.description === null || c.description.test(row.description)) &&
     (c.info === null || c.info.test(row.info)) &&
@@ -188,22 +201,11 @@ export function categorizeRow(compiled: CompiledRule[], row: Categorizable): Cat
 export function decidedTransactions(compiled: CompiledRule[], rows: readonly SourceRow[]): Map<string, Set<string>> {
   const byRule = new Map<string, Set<string>>();
   for (const r of rows) {
-    if (r.fields.amount === null) continue;
-    const cat = categorizeRow(compiled, {
-      account: r.fields.account,
-      description: r.fields.description,
-      info: r.fields.info,
-      amount: r.fields.amount,
-    });
+    const cat = categorizeRow(compiled, r.fields);
     if (!cat) continue;
     let set = byRule.get(cat.ruleId);
     if (!set) byRule.set(cat.ruleId, (set = new Set()));
     set.add(r.txId);
   }
   return byRule;
-}
-
-/** Ids of every rule that matches a row, in order; the last one is the one that applies. */
-export function matchingRules(compiled: CompiledRule[], row: Categorizable): string[] {
-  return compiled.filter((c) => ruleMatches(c, row)).map((c) => c.rule.id);
 }

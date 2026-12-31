@@ -17,8 +17,8 @@ fire is a static site: plain HTML, CSS and JavaScript built from `front/` into `
    - `npm ci`: installs exactly what `package-lock.json` says.
    - `git diff --exit-code`: the tree is still clean, so the lockfile did not change.
    - `npm run check`: typecheck and every test, including sample-data parity and the report reference values.
-   - `npm audit --audit-level=high`: no high or critical advisories.
-   - `npm run build`: builds the site, then `front/scripts/check-dist.mjs` checks the output: the security policy is present and strict, `index.html` has no inline scripts or styles, and nothing points outside the site.
+   - `npm audit --audit-level=high`: no high or critical advisories, in the app and in the lint tools (`front/lint`).
+   - `npm run build`: builds the site, then `front/scripts/check-dist.mjs` checks the output: the security policy is present and strict, `index.html` has no inline scripts or styles, nothing points outside the site, and the main bundle is under its size limit.
 6. The built `front/dist` is published to GitHub Pages.
 7. Write the release notes on the GitHub release of the tag: what changed.
 
@@ -38,9 +38,9 @@ font-src 'self'; connect-src 'none'; frame-src 'none'; worker-src 'none'; manife
 object-src 'none'; base-uri 'none'; form-action 'none'
 ```
 
-- `connect-src 'none'` is the core promise: after load the page cannot make any network request (fetch, XHR, websocket, beacon). The policy does not stop a navigation to another address, so the other half of the promise is that no foreign code runs in the page: `script-src 'self'` allows only the site's own files, and every value is escaped before it becomes markup.
+- `connect-src 'none'` is the core promise: after load the page cannot make any network request (fetch, XHR, websocket, beacon). The policy does not stop a navigation to another address or a WebRTC connection (the code has neither, and ESLint refuses WebRTC), so the other half of the promise is that no foreign code runs in the page: `script-src 'self'` allows only the site's own files, and every value is escaped before it becomes markup.
 - `'wasm-unsafe-eval'` lets sql.js compile its WebAssembly, which is bundled inside the JavaScript. No other eval is allowed.
-- The only requests the page ever makes are its own code files (`script-src 'self'`): the main bundle on load, then the SQLite engine when a project is first opened, and the sample data when it is loaded.
+- The only requests the page ever makes are its own code files (`script-src 'self'`): the main bundle on load, then the SQLite engine when a project is first opened. The sample data is in the main bundle.
 - `frame-ancestors` cannot be set in a meta tag, and GitHub Pages does not let a site set response headers, so another site could show fire in a frame. The risk is small: there is no login, and a tricked click could only change the visitor's own local project, never send it anywhere. A host that allows headers closes this (see Other hosts).
 
 ### Checking a deployed version

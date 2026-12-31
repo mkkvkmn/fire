@@ -22,7 +22,12 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): strin
   return out;
 }
 
-export class RawHtml {
+/** One choice of a select. */
+export function option(value: string, label: string, selected = false): string {
+  return html`<option value="${value}" ${raw(selected ? "selected" : "")}>${label}</option>`;
+}
+
+class RawHtml {
   constructor(readonly value: string) {}
 }
 

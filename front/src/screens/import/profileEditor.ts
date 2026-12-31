@@ -3,24 +3,25 @@
 // (separator, encoding, date and number format) is folded into one line: it is detected, and opens
 // by itself only when rows cannot be read. Who owns an account is chosen in Tarkistukset (new
 // accounts) and Asetukset › Tilit, not here.
-import { DATE_FORMATS, guessProfile, patternFromFileName } from "../../engine/guess";
+import { isSlowPattern } from "../../engine/categorize";
+import { DATE_FORMATS, guessAmounts, guessProfile, patternFromFileName } from "../../engine/guess";
 import { PRESETS } from "../../engine/presets";
 import { PREPROCESSORS } from "../../engine/preprocessors";
 import { PRE_WHAT } from "../../ui/preprocessors";
 import { matchProfile, missingColumns, normalizeRow } from "../../engine/profiles";
-import { MAX_FILE_BYTES } from "../../engine/limits";
-import { readTable, tableRecords } from "../../engine/read";
+import { MAX_FILE_BYTES, MAX_UNPACKED_BYTES, unpackedSize } from "../../engine/limits";
+import { isUnreadable, readTable, tableRecords } from "../../engine/read";
 import { splitParts } from "../../engine/split";
-import { isXlsxName, sheetNames } from "../../engine/tables";
+import { isXlsxName, sheetNames, UnclosedQuoteError } from "../../engine/tables";
 import type { SourceProfile, Table } from "../../engine/types";
 import type { Project } from "../../storage/project";
 import { formatDate, formatMoney, formatPercent } from "../../ui/format";
-import { html, raw } from "../../ui/html";
+import { html, option, raw } from "../../ui/html";
 import { icon } from "../../ui/icons";
 import { rowCutWarning } from "../../ui/rowCut";
 import { fmt, plural, t } from "../../ui/texts";
 import { infoPop } from "../settings/parts";
-import { draftProfile } from "../wizard";
+import { draftProfile } from "./draftProfile";
 import { drawer } from "../../ui/drawer";
 
 /** Values shown for each column of the file. */
@@ -29,9 +30,10 @@ const PREVIEW_ROWS = 8;
 
 /** What is wrong with a file before any file profile is tried (too large, empty), with the next step; "" when nothing. */
 export function fileProblemText(bytes: Uint8Array): string {
-  if (bytes.length > MAX_FILE_BYTES) {
-    return fmt("fileTooLarge", { n: Math.ceil(bytes.length / 1024 / 1024), max: MAX_FILE_BYTES / 1024 / 1024 });
-  }
+  const mb = (n: number) => Math.ceil(n / 1024 / 1024);
+  if (bytes.length > MAX_FILE_BYTES) return fmt("fileTooLarge", { n: mb(bytes.length), max: mb(MAX_FILE_BYTES) });
+  const unpacked = unpackedSize(bytes);
+  if (unpacked > MAX_UNPACKED_BYTES) return fmt("fileTooLargeUnpacked", { n: mb(unpacked), max: mb(MAX_UNPACKED_BYTES) });
   return bytes.length === 0 ? t("fileEmpty") : "";
 }
 
@@ -52,7 +54,8 @@ export function countOpenFiles(open: { bytes: Uint8Array; profileId: string }[])
 export class ProfileEditor {
   draft: SourceProfile;
   private table: Table | null = null;
-  private error = "";
+  /** What the reader threw, null when the file reads. */
+  private error: unknown = null;
   private readonly sheets: string[];
   /** The saved profile picked from the list ("" while a new profile is made). */
   private picked: string;
@@ -60,6 +63,8 @@ export class ProfileEditor {
   readonly templates: SourceProfile[];
   /** What the new profile started from: a template's id, or "" for a guess from the file. */
   private start = "";
+  /** The thousands separator is a guess from the values: it is guessed again when they are read another way. */
+  private thousandsGuessed = false;
 
   constructor(
     private readonly project: Project,
@@ -82,6 +87,7 @@ export class ProfileEditor {
       const ready = matchProfile(fileName, this.templates) ?? this.templates[0];
       this.draft = this.newDraft(ready);
       this.start = ready?.id ?? "";
+      this.thousandsGuessed = !ready;
     }
     this.load();
   }
@@ -98,10 +104,10 @@ export class ProfileEditor {
     if (this.noFile) return;
     try {
       this.table = readTable(this.fileName, this.bytes, this.draft);
-      this.error = "";
+      this.error = null;
     } catch (e) {
       this.table = null;
-      this.error = e instanceof Error ? e.message : String(e);
+      this.error = e;
     }
   }
 
@@ -112,6 +118,7 @@ export class ProfileEditor {
     this.draft = own ? structuredClone(own) : this.newDraft(template);
     this.picked = own ? choice : "";
     if (!own) this.start = template?.id ?? "";
+    this.thousandsGuessed = !own && !template;
     this.customDate = false;
     this.load();
   }
@@ -175,7 +182,15 @@ export class ProfileEditor {
   guess(): void {
     this.customDate = false;
     this.load();
-    if (this.table) this.draft = { ...this.draft, ...guessProfile(this.table) };
+    if (this.table) {
+      const now = this.draft;
+      this.draft = { ...now, ...guessProfile(this.table, now) };
+      // the amounts can be in the debit and credit columns, which the guess does not know
+      const f = guessAmounts(this.table, this.amountColumns(), now);
+      this.draft.decimalSeparator = f.decimalSeparator;
+      this.draft.thousandsSeparator = f.thousandsSeparator;
+      if (f.thousandsSeparator !== now.thousandsSeparator) this.thousandsGuessed = true;
+    }
     this.load();
   }
 
@@ -219,24 +234,51 @@ export class ProfileEditor {
         return false;
       case "sign":
         d.sign = value === "debitCredit" ? { kind: "debitCredit", debit: "", credit: "" } : { kind: value === "flip" ? "flip" : "asis" };
+        this.checkThousands();
         return false;
       case "decimalSeparator":
         d.decimalSeparator = value === "." ? "." : ",";
         return false;
       case "thousandsSeparator":
         d.thousandsSeparator = value;
+        this.thousandsGuessed = false;
         return false;
     }
     return false;
   }
 
+  /** Reads the file again after a read option changed. */
   reload(): void {
     this.load();
+    this.checkThousands();
+  }
+
+  /** The columns the amounts are read from. */
+  private amountColumns(): string[] {
+    const { sign, columns } = this.draft;
+    return sign.kind === "debitCredit" ? [sign.debit, sign.credit] : [columns.amount];
+  }
+
+  /**
+   * After the amounts are read another way: a guessed thousands separator is guessed again; a chosen
+   * or saved one stays while every amount can be written with it, else it is guessed again too. A
+   * chosen or saved "no separator" stays.
+   */
+  private checkThousands(): void {
+    const d = this.draft;
+    if (!this.table || !(this.thousandsGuessed || d.thousandsSeparator)) return;
+    const f = guessAmounts(this.table, this.amountColumns(), d, !this.thousandsGuessed);
+    const thousands = f.decimalSeparator === d.decimalSeparator ? f.thousandsSeparator : "";
+    if (thousands === d.thousandsSeparator) return;
+    d.thousandsSeparator = thousands;
+    this.thousandsGuessed = true;
   }
 
   /** Why the file cannot be read, with what to do: the size or empty case in plain words, else the reader's message. */
   private readFailed(): string {
-    return fileProblemText(this.bytes) || fmt("previewError", { e: this.error });
+    const e = this.error;
+    if (e instanceof UnclosedQuoteError) return fmt("quoteNotClosed", { n: e.line });
+    return fileProblemText(this.bytes) || fmt("previewError", { e: e instanceof Error ? e.message : String(e) });
   }
 
   /** Problems that block saving, or "" when the profile can be saved. */
@@ -249,6 +291,8 @@ export class ProfileEditor {
     if (!d.columns.date) return t("needDateColumn");
     if (d.sign.kind === "debitCredit" ? !d.sign.debit || !d.sign.credit : !d.columns.amount) return t("needAmountColumn");
     if (d.columns.description.length === 0) return t("needDescriptionColumn");
+    // one sign for both would read 12.5 as 125
+    if (d.thousandsSeparator === d.decimalSeparator) return t("rowsUnreadHint");
     return "";
   }
 
@@ -266,6 +310,8 @@ export class ProfileEditor {
     if (name !== before?.name.trim() && saved.some((p) => p.id !== d.id && p.name.trim() === name))
       return { field: "name", text: fmt("profileNameTaken", { name }) };
     if (!d.filePattern && before?.filePattern !== "") return { field: "filePattern", text: t("needProfilePattern") };
+    if (d.filePattern !== before?.filePattern && isSlowPattern(d.filePattern))
+      return { field: "filePattern", text: fmt("slowPattern", { e: d.filePattern }) };
     return null;
   }
 
@@ -366,6 +412,7 @@ export class ProfileEditor {
    */
   setRole(col: string, role: Role): void {
     const d = this.draft;
+    const amounts = this.amountColumns().join("\n");
     // the column leaves whatever it was
     if (d.columns.date === col) d.columns.date = "";
     if (d.columns.amount === col) d.columns.amount = "";
@@ -401,6 +448,7 @@ export class ProfileEditor {
         d.columns.info = inOrder(d.columns.info);
         break;
     }
+    if (this.amountColumns().join("\n") !== amounts) this.checkThousands();
   }
 
   /**
@@ -549,7 +597,7 @@ export class ProfileEditor {
         <span class="col-name mono">${c}</span>
         <span class="col-ex mono small">${ex.length ? ex.join(" · ") : t("colEmpty")}</span>
         <select data-role-col="${c}" aria-label="${fmt("roleOfColumn", { c })}">
-          ${raw(roles.map(([v, l]) => html`<option value="${v}" ${raw(v === r ? "selected" : "")}>${l}</option>`).join(""))}
+          ${raw(roles.map(([v, l]) => option(v, l, v === r)).join(""))}
         </select>
       </li>`;
     };
@@ -699,6 +747,8 @@ export class ProfileEditor {
   private readingSnap: Partial<SourceProfile> | null = null;
   /** Whether the date format was typed by hand when the editor opened. */
   private readingSnapCustom = false;
+  /** Whether the thousands separator was a guess when the editor opened. */
+  private readingSnapGuessed = false;
   /** The date format is typed by hand (a format the examples do not list). */
   private customDate = false;
 
@@ -717,6 +767,7 @@ export class ProfileEditor {
     const d = this.draft;
     this.readingSnap = Object.fromEntries(ProfileEditor.READING.filter((k) => d[k] !== undefined).map((k) => [k, d[k]]));
     this.readingSnapCustom = this.customDate;
+    this.readingSnapGuessed = this.thousandsGuessed;
     this.readingOpen = true;
   }
 
@@ -744,6 +795,7 @@ export class ProfileEditor {
         else delete d[k];
       }
       this.customDate = this.readingSnapCustom;
+      this.thousandsGuessed = this.readingSnapGuessed;
       this.load();
     }
     this.readingOpen = false;
@@ -760,10 +812,7 @@ export class ProfileEditor {
     // asked several times per redraw (the panel, the error box, the editor): counted once per draft and file read
     const key = JSON.stringify(d);
     if (this.unreadCache?.table === this.table && this.unreadCache.key === key) return this.unreadCache.n;
-    const n = tableRecords(this.table).filter((c) => {
-      const r = normalizeRow(c, this.draft);
-      return r.date === null || r.amount === null;
-    }).length;
+    const n = tableRecords(this.table).filter((c) => isUnreadable(normalizeRow(c, this.draft))).length;
     this.unreadCache = { table: this.table, key, n };
     return n;
   }
@@ -939,7 +988,7 @@ export class ProfileEditor {
     const dateErrors = rows.filter((r) => r.date === null).length;
     const amountErrors = rows.filter((r) => r.amount === null).length;
     // a row with a bad date and a bad amount is one row that cannot be read
-    const unread = rows.filter((r) => r.date === null || r.amount === null).length;
+    const unread = rows.filter(isUnreadable).length;
     const ok = unread === 0;
     const splits = this.project.getSplits();
     const owners = this.project.getSettings().accountOwners;
@@ -999,7 +1048,7 @@ export type Role = "" | "date" | "description" | "info" | "amount" | "debit" | "
 /** A select for one profile field (data-pf). */
 function select(field: string, options: [string, string][], value: string, label = ""): string {
   return html`<select data-pf="${field}" ${raw(label ? html`aria-label="${label}"` : "")}>
-    ${raw(options.map(([v, l]) => html`<option value="${v}" ${raw(v === value ? "selected" : "")}>${l}</option>`).join(""))}
+    ${raw(options.map(([v, l]) => option(v, l, v === value)).join(""))}
   </select>`;
 }
 

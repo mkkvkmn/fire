@@ -2,9 +2,10 @@
 // project, but not written to it until commit(). Korjaukset made for staged rows wait here too, so a
 // cancelled import leaves nothing behind. No DOM.
 import { decisionKey, findPossibleDuplicates, type DuplicateCandidate } from "../engine/duplicates";
+import { storedIds } from "../engine/ids";
 import { isLocked } from "../engine/lock";
 import { matchProfile } from "../engine/profiles";
-import { readSourceRows, readTable, type RowProblem } from "../engine/read";
+import { isUnreadable, readSourceRows, readTable, type RowProblem } from "../engine/read";
 import type { Fix, LedgerRow, SourceProfile, SourceRow } from "../engine/types";
 import type { Project } from "../storage/project";
 import {
@@ -21,7 +22,7 @@ import {
   updateProfile,
 } from "./service";
 
-export interface StagedFile {
+interface StagedFile {
   key: number;
   name: string;
   bytes: Uint8Array;
@@ -54,6 +55,10 @@ export interface StagedPreview {
   /** Staged rows that look like a row already in the project. */
   duplicates: DuplicateCandidate[];
 }
+
+/** What reading a file fills in, before it is read. */
+const notRead = () =>
+  ({ rows: [], already: 0, alreadyRows: [], overlap: 0, problems: [], cut: null, error: "" }) satisfies Partial<StagedFile>;
 
 export class Staging {
   files: StagedFile[] = [];
@@ -93,13 +98,7 @@ export class Staging {
         bytes: f.bytes,
         profileId: match?.id ?? "",
         recognised: Boolean(match),
-        rows: [],
-        already: 0,
-        alreadyRows: [],
-        overlap: 0,
-        problems: [],
-        cut: null,
-        error: "",
+        ...notRead(),
       });
     }
     this.read(project);
@@ -153,17 +152,12 @@ export class Staging {
   read(project: Project): void {
     this.readFor = project.rowsVersion;
     const profiles = new Map(project.getProfiles().map((p) => [p.id, p]));
-    const counts = project.hashCounts();
+    const stored = project.getSourceRows();
     // what the project alone has: a row an earlier staged file brings is not "already in the project"
-    const inProject = project.hashCounts();
+    const inProject = new Set(stored.map((r) => r.txId));
+    const existing = storedIds(stored);
     for (const f of this.files) {
-      f.rows = [];
-      f.already = 0;
-      f.alreadyRows = [];
-      f.overlap = 0;
-      f.problems = [];
-      f.cut = null;
-      f.error = "";
+      Object.assign(f, notRead());
       let profile = profiles.get(f.profileId);
       if (!profile) {
         // no profile yet, or its profile was deleted in Asetukset: the file takes the saved profile
@@ -176,13 +170,13 @@ export class Staging {
       try {
         const table = readTable(f.name, f.bytes, profile);
         f.cut = table.cut ?? null;
-        const res = readSourceRows(f.name, table, profile, counts);
+        const res = readSourceRows(f.name, table, profile, existing);
         f.rows = res.rows;
-        f.alreadyRows = res.alreadyImported.filter((r) => r.occurrence <= (inProject.get(r.contentHash) ?? 0));
+        f.alreadyRows = res.alreadyImported.filter((r) => inProject.has(r.txId));
         f.already = f.alreadyRows.length;
         f.overlap = res.alreadyImported.length - f.already;
         f.problems = res.problems;
-        for (const r of res.rows) counts.set(r.contentHash, Math.max(counts.get(r.contentHash) ?? 0, r.occurrence));
+        storedIds(res.rows, existing);
       } catch (e) {
         f.error = e instanceof Error ? e.message : String(e);
       }
@@ -204,7 +198,7 @@ export class Staging {
 
   /** New rows whose date or amount does not read: commit() would store them, but they reach no report. */
   unreadableRows(): SourceRow[] {
-    return this.stagedRows().filter((r) => r.fields.date === null || r.fields.amount === null);
+    return this.stagedRows().filter((r) => isUnreadable(r.fields));
   }
 
   /**
@@ -217,7 +211,7 @@ export class Staging {
     const dropped = droppedTxIds(project);
     return project
       .getSourceRows()
-      .filter((r) => (r.fields.date === null || r.fields.amount === null) && !dropped.has(r.txId))
+      .filter((r) => isUnreadable(r.fields) && !dropped.has(r.txId))
       .filter((r) => still.has(r.sourceFile) && !still.get(r.sourceFile)!.has(r.txId))
       .map((r) => r.txId);
   }
@@ -256,13 +250,13 @@ export class Staging {
     this.fixes = this.fixes.filter((f) => f.id !== id);
   }
 
+  /** Owners chosen for accounts that are new in the staged files (account -> member). */
+  accountOwners: Record<string, string> = {};
+
   /**
    * Writes the staged files to the project with the staged korjaukset and decisions, then clears
    * the stage. Returns the number of rows added to the ledger.
    */
-  /** Owners chosen for accounts that are new in the staged files (account -> member). */
-  accountOwners: Record<string, string> = {};
-
   commit(project: Project): CommitResult {
     const profiles = new Map(project.getProfiles().map((p) => [p.id, p]));
     const preview = this.preview(project);
@@ -299,11 +293,7 @@ export class Staging {
       if (accept.size > 0) acceptLate(project, accept);
       out.late = accept.size;
     });
-    this.files = [];
-    this.fixes = [];
-    this.keepDuplicates.clear();
-    this.skipLate.clear();
-    this.accountOwners = {};
+    this.clear();
     return out;
   }
 
@@ -316,7 +306,7 @@ export class Staging {
   }
 }
 
-export interface CommitResult {
+interface CommitResult {
   files: number;
   /** Rows added to the ledger (unreadable rows and duplicates left out are not counted). */
   rows: number;

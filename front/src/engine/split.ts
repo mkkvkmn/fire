@@ -2,7 +2,7 @@
 // split's dates is replaced by one row per matching split, with amount = original x share.
 import type { Split } from "./types";
 
-export interface SplitPart {
+interface SplitPart {
   owner: string;
   share: number;
   split: boolean;

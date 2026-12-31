@@ -3,7 +3,7 @@
 // cached per project revision and staging version.
 import { accountsWithoutOwner, type ReviewData, reviewData } from "../project/service";
 import { Staging, type StagedPreview } from "../project/staging";
-import { compileRules, ruleMatches } from "../engine/categorize";
+import { categorizeRow, compileRules } from "../engine/categorize";
 import type { Rule, SourceRow } from "../engine/types";
 import type { Session } from "./session";
 
@@ -26,7 +26,7 @@ export interface RowGroup {
   staged: boolean;
 }
 
-export interface FlowData {
+interface FlowData {
   preview: StagedPreview;
   review: ReviewData | null;
   groups: RowGroup[];
@@ -75,7 +75,7 @@ export interface ClassifiedLine {
   rule: Rule;
 }
 
-export interface ClassifiedInput {
+interface ClassifiedInput {
   /** The groups waiting for a rule now: their rows are not classified (a rule changed or went). */
   waiting: RowGroup[];
   /** Every row of the staged files: the new rows, and the rows the project already has. */
@@ -113,19 +113,10 @@ export function classifiedLines(i: ClassifiedInput): ClassifiedLine[] {
   }
   const others = [...i.stored.values()].filter((r) => !stagedIds.has(r.txId) && !i.fixed.has(r.txId) && !waitingIds.has(r.txId));
   if (others.length > 0) {
-    try {
-      const compiled = compileRules([...i.rules]);
-      for (const row of others) {
-        const f = row.fields;
-        const input = { account: f.account, description: f.description, info: f.info, amount: f.amount ?? 0 };
-        for (let k = compiled.length - 1; k >= 0; k--)
-          if (ruleMatches(compiled[k]!, input)) {
-            add(i.rules[k]!.id, row);
-            break;
-          }
-      }
-    } catch {
-      // a rule that does not compile: Asetukset shows the error; these rows are just not listed
+    const compiled = compileRules([...i.rules]);
+    for (const row of others) {
+      const cat = categorizeRow(compiled, row.fields);
+      if (cat) add(cat.ruleId, row);
     }
   }
   const lines = [...buckets].flatMap(([id, list]) => groupRows(list, new Set()).map((group) => ({ group, rule: byId.get(id)! })));
@@ -158,6 +149,20 @@ export function matchesSearch(x: { description: string; info: string; account: s
   return [x.description, x.info, x.account].join(" ").toLowerCase().includes(query.trim().toLowerCase());
 }
 
+/** What Luokittelu lists as classified (ImportFlow.classifiedLines). */
+export interface ClassifiedLists {
+  /** The new rows, and the stored rows that a rule made here classified. */
+  lines: ClassifiedLine[];
+  /** The rows of the staged files that the project already has. */
+  oldLines: ClassifiedLine[];
+  /**
+   * The rows of the staged files that the project already has: how many the two lists show, and of
+   * the rest how many a korjaus decides, how many are not in the ledger (left out, deleted or
+   * unreadable) and how many no current rule decides.
+   */
+  already: { total: number; listed: number; fixed: number; out: number; other: number };
+}
+
 export class ImportFlow {
   readonly staging = new Staging();
   /** True once the user has decided the staged late rows (added or left out). */
@@ -184,9 +189,9 @@ export class ImportFlow {
   }
 
   /** The classified lines, kept per flow data and classified rows: reading the rule of 100 000 staged rows on each draw would be slow. */
-  classifiedLines(waiting: RowGroup[]): ClassifiedLine[] {
+  classifiedLines(waiting: RowGroup[]): ClassifiedLists {
     const data = this.data();
-    if (this.linesCache?.data === data && this.linesCache.stored === this.classified.size) return this.linesCache.lines;
+    if (this.linesCache?.data === data && this.linesCache.stored === this.classified.size) return this.linesCache.lists;
     // a row back on the waiting list (its rule changed or went) is not classified any more
     for (const g of waiting) for (const r of g.rows) this.classified.delete(r.txId);
     const p = this.session.state.project;
@@ -216,7 +221,7 @@ export class ImportFlow {
     });
     // the rows the project already has are a list of their own, so the new rows are seen apart from them
     // (a row a rule made here just classified is on the first list)
-    this.oldLines =
+    const oldLines =
       already.length > 0
         ? classifiedLines({
             waiting,
@@ -230,28 +235,20 @@ export class ImportFlow {
         : [];
     // where each row the project already has went, so the numbers on the page add up
     const listed = new Set<string>();
-    for (const l of this.oldLines) for (const r of l.group.rows) listed.add(r.txId);
+    for (const l of oldLines) for (const r of l.group.rows) listed.add(r.txId);
     for (const id of alreadyIds) if (this.classified.has(id) && !waitingIds(waiting).has(id)) listed.add(id);
-    const stats = { total: alreadyIds.size, listed: listed.size, fixed: 0, out: 0, other: 0 };
+    const stats: ClassifiedLists["already"] = { total: alreadyIds.size, listed: listed.size, fixed: 0, out: 0, other: 0 };
     for (const id of alreadyIds) {
       if (listed.has(id)) continue;
       if (fixed.has(id)) stats.fixed++;
       else if (!inLedger.has(id)) stats.out++;
       else stats.other++;
     }
-    this.alreadyStats = stats;
-    this.linesCache = { data, stored: this.classified.size, lines };
-    return lines;
+    const lists = { lines, oldLines, already: stats };
+    this.linesCache = { data, stored: this.classified.size, lists };
+    return lists;
   }
-  /** The classified lines of the rows that the project already has from the staged files (set by classifiedLines). */
-  oldLines: ClassifiedLine[] = [];
-  /**
-   * The rows of the staged files that the project already has (set by classifiedLines): how many the
-   * two lists show, and of the rest how many a korjaus decides, how many are not in the ledger
-   * (left out, deleted or unreadable) and how many no current rule decides.
-   */
-  alreadyStats = { total: 0, listed: 0, fixed: 0, out: 0, other: 0 };
-  private linesCache: { data: object; stored: number; lines: ClassifiedLine[] } | null = null;
+  private linesCache: { data: object; stored: number; lists: ClassifiedLists } | null = null;
 
   /**
    * The rows of the files that are read: new rows that can be imported, new rows whose date or amount

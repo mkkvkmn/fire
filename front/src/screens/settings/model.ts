@@ -1,6 +1,7 @@
 // The settings draft and what it is checked against: tabs, list columns, the draft of every list,
-// owner renames, and the checks before saving. No DOM.
-import { compileRules, isMatchAll } from "../../engine/categorize";
+// and the checks before saving. No DOM.
+import { parseDate } from "../../engine/dates";
+import { isMatchAll, isSlowPattern } from "../../engine/categorize";
 import type { AmountMatch, Fix, Rule, Split, Target } from "../../engine/types";
 import { lockedFixChanges, type SettingsDraft } from "../../project/service";
 import type { Project } from "../../storage/project";
@@ -20,9 +21,10 @@ export const TABS: [Tab, TextKey][] = [
   ["profiles", "tabProfiles"],
   ["scripts", "tabScripts"],
 ];
-export type ListTab = "rules" | "splits" | "fixes" | "targets";
+/** The tabs that are a list of items with one editor (Tilit has its own: accountsView). */
+export type ListTab = "rules" | "fixes" | "targets";
 
-export type Kind = "text" | "number" | "date" | "class" | "amountMatch";
+type Kind = "text" | "number" | "date" | "class" | "amountMatch";
 export interface Col {
   key: string;
   label: TextKey;
@@ -30,7 +32,7 @@ export interface Col {
   /** Empty input removes the field (fixes: unset means "keep the value"). */
   optional?: boolean;
   /** The field gets a list of choices (see choices()). */
-  list?: string;
+  list?: boolean;
 }
 
 export const CLASSES: [string, TextKey][] = CLASS_KEYS.map((c) => [c, CLASS_LABEL[c]!]);
@@ -48,35 +50,28 @@ export const COLS: Record<ListTab, Col[]> = {
     { key: "info", label: "colInfo", kind: "text" },
     { key: "amount", label: "fieldAmountMatch", kind: "amountMatch" },
     { key: "class", label: "fieldClass", kind: "class" },
-    { key: "category", label: "fieldCategory", kind: "text", list: "dl-cats" },
-    { key: "subCategory", label: "fieldSubCategory", kind: "text", list: "dl-subs" },
-  ],
-  splits: [
-    { key: "account", label: "colAccount", kind: "text", list: "dl-accounts" },
-    { key: "start", label: "colStart", kind: "date" },
-    { key: "end", label: "colEnd", kind: "date" },
-    { key: "share", label: "colShare", kind: "number" },
-    { key: "owner", label: "colOwner", kind: "text", list: "dl-owners" },
+    { key: "category", label: "fieldCategory", kind: "text", list: true },
+    { key: "subCategory", label: "fieldSubCategory", kind: "text", list: true },
   ],
   fixes: [
-    { key: "owner", label: "colOwner", kind: "text", optional: true, list: "dl-owners" },
+    { key: "owner", label: "colOwner", kind: "text", optional: true, list: true },
     { key: "date", label: "colDate", kind: "date", optional: true },
     { key: "description", label: "colDescription", kind: "text", optional: true },
     { key: "info", label: "colInfo", kind: "text", optional: true },
     { key: "amount", label: "colAmount", kind: "number", optional: true },
     { key: "class", label: "fieldClass", kind: "class", optional: true },
-    { key: "category", label: "fieldCategory", kind: "text", optional: true, list: "dl-cats" },
-    { key: "subCategory", label: "fieldSubCategory", kind: "text", optional: true, list: "dl-subs" },
+    { key: "category", label: "fieldCategory", kind: "text", optional: true, list: true },
+    { key: "subCategory", label: "fieldSubCategory", kind: "text", optional: true, list: true },
   ],
   targets: [
     { key: "name", label: "colName", kind: "text" },
     { key: "start", label: "colStart", kind: "date" },
     { key: "end", label: "colEnd", kind: "date" },
-    { key: "owner", label: "colOwner", kind: "text", list: "dl-owners" },
+    { key: "owner", label: "colOwner", kind: "text", list: true },
     { key: "monthlyAmount", label: "colMonthly", kind: "number" },
     { key: "class", label: "fieldClass", kind: "class" },
-    { key: "category", label: "fieldCategory", kind: "text", list: "dl-cats" },
-    { key: "subCategory", label: "fieldSubCategory", kind: "text", list: "dl-subs" },
+    { key: "category", label: "fieldCategory", kind: "text", list: true },
+    { key: "subCategory", label: "fieldSubCategory", kind: "text", list: true },
   ],
 };
 
@@ -84,7 +79,9 @@ export const COLS: Record<ListTab, Col[]> = {
 export const HIT_ROWS = 10;
 export const HIT_MORE = 50;
 export const MAX_SEARCH = 20;
-export const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** False for a date that does not exist (2026-02-31). */
+const exists = (iso: string) => parseDate(iso, "%Y-%m-%d") === iso;
 
 export type Item = Record<string, unknown>;
 
@@ -97,8 +94,6 @@ export interface Draft {
   defaultOwner: string;
   /** Owner of each account's rows that no split covers. */
   accountOwners: Record<string, string>;
-  /** Owner renames: old name -> new name. */
-  renames: Record<string, string>;
 }
 
 export function nextNumericId(ids: string[]): string {
@@ -124,36 +119,45 @@ export function moveRule(rules: Rule[], from: number, to: "start" | "end" | { af
   return at;
 }
 
-/** Applies owner renames to a draft's lists and default owner. */
-export function withRenames(d: Draft): SettingsDraft {
-  const rn = (o: string) => (d.renames[o]?.trim() ? d.renames[o]!.trim() : o);
+/** The settings a draft holds, as they are previewed, compared and saved. */
+export function toSettings(d: Draft): SettingsDraft {
   return {
     rules: d.rules,
-    splits: d.splits.map((s) => ({ ...s, owner: rn(s.owner) })),
-    fixes: d.fixes.map((f) => (f.owner === undefined ? f : { ...f, owner: rn(f.owner) })),
-    targets: d.targets.map((x) => ({ ...x, owner: rn(x.owner) })),
-    defaultOwner: rn(d.defaultOwner.trim()),
-    accountOwners: Object.fromEntries(Object.entries(d.accountOwners).map(([a, o]) => [a, rn(o)])),
+    splits: d.splits,
+    fixes: d.fixes,
+    targets: d.targets,
+    defaultOwner: d.defaultOwner.trim(),
+    accountOwners: d.accountOwners,
   };
 }
 
 /** What a combo adds when the typed value is new. */
-export const NOUN: Record<string, TextKey> = { category: "nounMain", subCategory: "nounSub", account: "nounAccount", owner: "nounOwner" };
+export const NOUN: Record<string, TextKey> = { category: "nounMain", subCategory: "nounSub", owner: "nounOwner" };
+
+/**
+ * What is wrong with an item's dates, or "". A date that does not exist is asked only of items new
+ * or changed in this draft: a stored one would block every save, also the one that repairs another.
+ */
+function dateError<T>(item: T, dates: string[], stored: () => T[]): string {
+  if (!dates.every((x) => ISO_DATE.test(x))) return t("badDate");
+  const wrong = dates.find((x) => !exists(x));
+  if (wrong === undefined || stored().some((x) => JSON.stringify(x) === JSON.stringify(item))) return "";
+  return fmt("invalidDate", { v: wrong });
+}
 
 /** Checks the draft before preview; returns an error message or "". */
 export function validate(p: Project, d: Draft): string {
-  try {
-    compileRules(d.rules);
-  } catch (e) {
-    return fmt("ruleInvalid", { e: e instanceof Error ? e.message : String(e) });
-  }
+  const saved = new Map(p.getRules().map((r) => [r.id, r]));
+  // only text that is new: a stored rule keeps matching, and its other fields can be changed
+  for (const r of d.rules)
+    for (const k of ["account", "description", "info"] as const)
+      if (r[k] !== saved.get(r.id)?.[k] && isSlowPattern(r[k])) return fmt("slowPattern", { e: r[k] });
   // a rule without a condition would match every row: a rule left empty by mistake (an amount
   // alone is a condition: v2's rule 0 takes every zero-sum row out). Asked only of rules new or
   // changed in this draft, so an old rule like that does not block every later save.
-  const saved = new Map(p.getRules().map((r) => [r.id, JSON.stringify(r)]));
   const noCond = d.rules.find(
     (r) =>
-      saved.get(r.id) !== JSON.stringify(r) &&
+      JSON.stringify(saved.get(r.id)) !== JSON.stringify(r) &&
       isMatchAll(r.account) &&
       isMatchAll(r.description) &&
       isMatchAll(r.info) &&
@@ -163,22 +167,25 @@ export function validate(p: Project, d: Draft): string {
   const noClass = d.rules.find((r) => !r.class);
   if (noClass) return fmt("needClassRule", { id: noClass.id });
   for (const s of d.splits) {
-    if (!ISO_DATE.test(s.start) || !ISO_DATE.test(s.end)) return t("badDate");
+    const wrong = dateError(s, [s.start, s.end], () => p.getSplits());
+    if (wrong) return wrong;
     if (!Number.isFinite(s.share) || s.share < 0 || s.share > 1) return t("badShare");
     if (!s.owner.trim()) return t("needOwner");
   }
   for (const x of d.targets) {
-    if (!ISO_DATE.test(x.start) || !ISO_DATE.test(x.end)) return t("badDate");
+    const wrong = dateError(x, [x.start, x.end], () => p.getTargets());
+    if (wrong) return wrong;
     if (!Number.isFinite(x.monthlyAmount)) return t("badNumber");
     if (!x.name.trim()) return t("needName");
     if (!x.class) return fmt("needClassTarget", { name: x.name });
   }
   for (const f of d.fixes) {
-    if (f.date !== undefined && !ISO_DATE.test(f.date)) return t("badDate");
+    const wrong = f.date === undefined ? "" : dateError(f, [f.date], () => p.getFixes());
+    if (wrong) return wrong;
     if (f.amount !== undefined && !Number.isFinite(f.amount)) return t("badNumber");
   }
-  if (!withRenames(d).defaultOwner) return t("needOwner");
-  const locked = lockedFixChanges(p, withRenames(d).fixes ?? []);
+  if (!d.defaultOwner.trim()) return t("needOwner");
+  const locked = lockedFixChanges(p, d.fixes);
   if (locked.length > 0) return fmt("fixLocked", { ids: locked.join(", "), m: p.getSettings().lockedThrough });
   return "";
 }

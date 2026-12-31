@@ -1,6 +1,6 @@
 // Deploy gate: checks the built site before it is published. Fails when the content security
 // policy is missing or weakened, when index.html has inline scripts or styles, or when the build
-// references anything outside the site itself.
+// references anything outside the site itself, or when the main bundle grows over its limit.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -27,6 +27,13 @@ for (const url of html.match(/(?:src|href)="([^"]+)"/g) ?? [])
 
 const files = readdirSync(join(dist, "assets"));
 const size = files.reduce((s, f) => s + readFileSync(join(dist, "assets", f)).length, 0);
+
+// The bundle that index.html loads: Vite's own size warning is set for the SQLite engine, which hides growth here.
+const MAIN_MAX_KB = 950;
+for (const [, f] of html.matchAll(/<script\b[^>]*\ssrc="\.\/assets\/([^"]+)"/g)) {
+  const kb = readFileSync(join(dist, "assets", f)).length / 1000;
+  if (kb > MAIN_MAX_KB) problems.push(`the main bundle ${f} is ${kb.toFixed(0)} kB, over ${MAIN_MAX_KB} kB`);
+}
 
 if (problems.length > 0) {
   console.error("check-dist failed:\n- " + problems.join("\n- "));

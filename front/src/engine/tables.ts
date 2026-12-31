@@ -17,7 +17,7 @@ export function dedupeHeaders(raw: string[]): string[] {
 
 const DELIMITERS = [";", ",", "\t", "|"];
 
-export interface Layout {
+interface Layout {
   delimiter: string;
   /** Lines before the header row (title lines some exports start with). */
   skipRows: number;
@@ -59,31 +59,45 @@ export function guessLayout(text: string): Layout {
   return best;
 }
 
-export function sniffDelimiter(text: string): string {
-  return guessLayout(text).delimiter;
-}
-
 function normaliseDelimiter(delimiter: string): string {
   // Python profiles store a tab as the two characters "\t".
   return delimiter === "\\t" ? "\t" : delimiter;
 }
 
+const hasText = (row: string[]) => row.some((c) => c.trim() !== "");
+
 function toTable(matrix: string[][], skipRows: number): Table {
-  const nonEmpty = matrix.slice(skipRows).filter((r) => r.some((c) => c.trim() !== ""));
+  const nonEmpty = matrix.slice(skipRows).filter(hasText);
   const [header, ...rest] = nonEmpty;
   if (!header) return { headers: [], rows: [] };
-  const headers = dedupeHeaders(header);
+  const headers = dedupeHeaders(header.slice(0, MAX_SHEET_COLUMNS));
   const rows = rest.map((r) => headers.map((_, i) => r[i] ?? ""));
   return { headers, rows };
 }
 
-export function parseCsv(text: string, opts: { delimiter?: string; skipRows?: number } = {}): Table {
-  const delimiter = !opts.delimiter || opts.delimiter === "auto" ? sniffDelimiter(text) : normaliseDelimiter(opts.delimiter);
+/** A quotation mark with no closing one: the rows after it would end up inside one value. */
+export class UnclosedQuoteError extends Error {
+  constructor(readonly line: number) {
+    super(`the quotation mark on line ${line} is not closed`);
+  }
+}
+
+/** maxRows is the row limit, as in parseXlsx. */
+export function parseCsv(text: string, opts: { delimiter?: string; skipRows?: number; maxRows?: number } = {}): Table {
+  const delimiter = !opts.delimiter || opts.delimiter === "auto" ? guessLayout(text).delimiter : normaliseDelimiter(opts.delimiter);
   // one line ending throughout: Papa takes it from the first line, so a file edited with mixed
   // endings would join rows; pandas reads such files row by row
   const lines = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const result = Papa.parse<string[]>(lines, { delimiter, newline: "\n", skipEmptyLines: false });
-  return toTable(result.data, opts.skipRows ?? 0);
+  // a stray mark inside a value does no harm; one that took whole rows into a value does
+  const open = result.errors.find(
+    (e) => e.type === "Quotes" && result.data[e.row ?? -1]?.some((v) => v.includes("\n") && v.includes(delimiter)),
+  );
+  if (open) throw new UnclosedQuoteError(lines.slice(0, open.index).split("\n").length);
+  const maxLines = (opts.maxRows ?? MAX_SHEET_ROWS) + (opts.skipRows ?? 0) + 1;
+  const table = toTable(result.data.slice(0, maxLines), opts.skipRows ?? 0);
+  const dropped = result.data.slice(maxLines).filter(hasText).length;
+  return dropped > 0 ? { ...table, cut: { kept: table.rows.length, dropped } } : table;
 }
 
 function pad(n: number, width = 2): string {
@@ -131,12 +145,14 @@ export function parseXlsx(bytes: Uint8Array, opts: { sheet?: string; skipRows?: 
   const cut = Math.max(0, full.e.r + 1 - sheetRows);
   range.e.r = Math.min(range.e.r, lastRow);
   range.e.c = Math.min(range.e.c, lastCol, range.s.c + MAX_SHEET_COLUMNS - 1);
+  // a workbook made in an old Excel for Mac counts its dates from 1904, 1462 days later
+  const dateShift = wb.Workbook?.WBProps?.date1904 ? 1462 : 0;
   const matrix: string[][] = [];
   for (let r = range.s.r; r <= range.e.r; r++) {
     const row: string[] = [];
     for (let c = range.s.c; c <= range.e.c; c++) {
       const cell = ws[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
-      row.push(cellText(cell));
+      row.push(cellText(cell, dateShift));
     }
     matrix.push(row);
   }
@@ -144,10 +160,12 @@ export function parseXlsx(bytes: Uint8Array, opts: { sheet?: string; skipRows?: 
   return cut > 0 ? { ...table, cut: { kept: table.rows.length, dropped: cut } } : table;
 }
 
-function cellText(cell: XLSX.CellObject | undefined): string {
+function cellText(cell: XLSX.CellObject | undefined, dateShift: number): string {
   if (!cell || cell.v === undefined || cell.v === null) return "";
+  // the value of an error cell is its code: #N/A would read as the amount 42
+  if (cell.t === "e") return cell.w ?? "#ERROR!";
   if (cell.t === "n" && typeof cell.v === "number") {
-    if (cell.z && XLSX.SSF.is_date(cell.z as string)) return excelSerialToText(cell.v);
+    if (cell.z && XLSX.SSF.is_date(cell.z as string)) return excelSerialToText(cell.v + dateShift);
     return String(cell.v);
   }
   if (cell.t === "d" && cell.v instanceof Date) {

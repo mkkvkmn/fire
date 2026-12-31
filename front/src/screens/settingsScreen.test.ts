@@ -66,6 +66,27 @@ function screenFor(state: { project: Project | null; revision: number }, onOverl
   return { shown, screen, session, root };
 }
 
+describe("the class of a rule and of a target", () => {
+  it("shows as the tag Tapahtumat uses, not as the internal name", () => {
+    const { shown } = screenFor({ project: project("own"), revision: 1 });
+    setLang("en");
+    try {
+      for (const tab of ["rules", "targets"]) expect(shown(tab)).toMatch(/<span class="cls cls-menot"[^>]*>Spending</);
+    } finally {
+      setLang("fi");
+    }
+  });
+});
+
+describe("a rule with a subcategory and no category", () => {
+  it("shows the subcategory", () => {
+    const p = project("own");
+    p.setRules([{ ...p.getRules()[0]!, category: "", subCategory: "lounas" }]);
+    const { shown } = screenFor({ project: p, revision: 1 });
+    expect(shown("rules")).toContain("<small>lounas</small>");
+  });
+});
+
 describe("settings screen across projects", () => {
   it("shows the new project's own settings after another project was open", () => {
     const state = { project: project("sample") as Project | null, revision: 1 };

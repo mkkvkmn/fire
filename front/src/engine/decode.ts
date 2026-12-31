@@ -2,7 +2,7 @@
 import { checkFileSize } from "./limits";
 import type { SourceProfile } from "./types";
 
-export type Encoding = Exclude<SourceProfile["encoding"], "auto">;
+type Encoding = Exclude<SourceProfile["encoding"], "auto">;
 
 export function detectEncoding(bytes: Uint8Array): Encoding {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return "utf-8";

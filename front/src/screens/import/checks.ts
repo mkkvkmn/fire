@@ -5,12 +5,12 @@ import type { Staging } from "../../project/staging";
 import { accountsWithoutOwner, members } from "../../project/service";
 import type { Project } from "../../storage/project";
 import { classification } from "../../ui/classification";
-import { formatMoney, formatDate } from "../../ui/format";
-import { html, raw } from "../../ui/html";
+import { formatCount, formatDate, formatMoney } from "../../ui/format";
+import { html, option, raw } from "../../ui/html";
 import { icon } from "../../ui/icons";
 import { fmt, plural, t, type TextKey } from "../../ui/texts";
 
-export function task(
+function task(
   id: string,
   ic: "lock" | "unlink" | "copy" | "fileX" | "user",
   title: string,
@@ -39,7 +39,7 @@ export function task(
  * description, details, account, amount), then the file. A value that could not be read shows as the
  * file has it. `under` is put under the description (why a row cannot be read).
  */
-export function rowCells(
+function rowCells(
   project: Project,
   r: SourceRow,
   cols = profileFor(project, r.sourceFile)?.columns,
@@ -109,7 +109,7 @@ export function ownerSection(project: Project, staging: Staging): string {
   const def = project.getSettings().defaultOwner;
   const rows = accounts.map((a) => {
     const cur = st.accountOwners[a] || def;
-    const opts = ms.map((m) => html`<option value="${m}" ${raw(m === cur ? "selected" : "")}>${m}</option>`).join("");
+    const opts = ms.map((m) => option(m, m, m === cur)).join("");
     return html`<tr>
       <td>
         <div class="small"><b>${a}</b></div>
@@ -280,7 +280,8 @@ export function invalidSection(project: Project, staging: Staging, stored: Sourc
       ${raw(icon("fileX"))}
       <div>${t("invalidBody")}</div>
     </div>
-    ${raw(checkTable(list, rowHead(false, true), "rows"))}`;
+    ${raw(checkTable(list, rowHead(false, true), "rows"))}
+    ${raw(rows.length > list.length ? html`<p class="small muted">${fmt("showingNofM", { a: formatCount(list.length), n: formatCount(rows.length) })}</p>` : "")}`;
   // a row of a new file is corrected in the file; only a row the project has is decided here
   const pill = [
     stored.length ? plural(stored.length, "toDecideOne", "toDecide") : "",

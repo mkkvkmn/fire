@@ -3,12 +3,60 @@
 import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
 import { decodeText } from "./decode";
-import { FileTooLargeError, MAX_FILE_BYTES } from "./limits";
-import { parseXlsx } from "./tables";
+import { checkFileSize, FileTooLargeError, MAX_FILE_BYTES, unpackedSize } from "./limits";
+import { parseCsv, parseXlsx } from "./tables";
 
 describe("file limits", () => {
   it("refuses a file over the size limit", () => {
     expect(() => decodeText(new Uint8Array(MAX_FILE_BYTES + 1))).toThrow(FileTooLargeError);
+  });
+
+  /** A zip's list of files with one file of the given size: its entry, then the end record. No content. */
+  const zipOf = (size: number, zip64?: number): Uint8Array => {
+    const extra = zip64 === undefined ? 0 : 12;
+    const v = new DataView(new ArrayBuffer(4 + 46 + 5 + extra + 22));
+    v.setUint32(0, 0x04034b50, true);
+    v.setUint32(4, 0x02014b50, true);
+    v.setUint32(4 + 24, size, true);
+    v.setUint16(4 + 28, 5, true); // the name's length
+    v.setUint16(4 + 30, extra, true);
+    if (zip64 !== undefined) {
+      v.setUint16(4 + 46 + 5, 1, true);
+      v.setUint16(4 + 46 + 5 + 2, 8, true);
+      v.setUint32(4 + 46 + 5 + 4, zip64, true);
+    }
+    v.setUint32(4 + 46 + 5 + extra, 0x06054b50, true);
+    v.setUint32(4 + 46 + 5 + extra + 16, 4, true); // where the list starts
+    return new Uint8Array(v.buffer);
+  };
+
+  it("refuses a small packed file that is too large when unpacked", () => {
+    const mb = 1024 * 1024;
+    expect(() => parseXlsx(zipOf(333 * mb))).toThrow("file too large: 333 MB, the limit is 200 MB");
+    expect(() => checkFileSize(zipOf(200 * mb))).not.toThrow();
+    // a size written the ZIP64 way
+    expect(unpackedSize(zipOf(0xffffffff, 3 * mb))).toBe(3 * mb);
+    expect(() => checkFileSize(zipOf(0xffffffff, 333 * mb))).toThrow(FileTooLargeError);
+  });
+
+  it("reads the unpacked size of a real workbook, and none for text", () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["date"], ["2024-01-01"]]), "s");
+    const write = (compression: boolean) => new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx", compression }) as ArrayBuffer);
+    expect(unpackedSize(write(true))).toBe(unpackedSize(write(false)));
+    expect(unpackedSize(write(true))).toBeGreaterThan(write(true).length);
+    expect(unpackedSize(new TextEncoder().encode("date;amount\n2024-01-01;5\n"))).toBe(0);
+  });
+
+  it("cuts a CSV at the row and column limits, and says how many rows", () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => `2024-01-01;${i}`).join("\n");
+    const over = parseCsv(`date;amount\n${rows(12)}\n\n`, { delimiter: ";", maxRows: 10 });
+    expect(over.rows).toHaveLength(10);
+    expect(over.cut).toEqual({ kept: 10, dropped: 2 });
+    expect(parseCsv(`date;amount\n${rows(10)}\n\n`, { delimiter: ";", maxRows: 10 }).cut).toBeUndefined();
+    expect(parseCsv(`date;amount\n${rows(200_001)}`, { delimiter: ";" }).cut).toEqual({ kept: 200_000, dropped: 1 });
+    const wide = Array.from({ length: 201 }, (_, i) => `c${i}`).join(";");
+    expect(parseCsv(`${wide}\n${wide}`, { delimiter: ";" }).headers).toHaveLength(200);
   });
 
   it("reads a sheet only up to its last real cell, not the range it claims", () => {

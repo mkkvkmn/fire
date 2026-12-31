@@ -2,12 +2,12 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { decodeText } from "./decode";
-import { contentHash } from "./ids";
+import { contentHash, storedIds } from "./ids";
 import { cleanString, legacyId, profileFromV2Yaml, rulesFromV2Csv, splitsFromV2Csv, targetsFromV2Csv } from "./legacy/v2";
 import { processRows } from "./pipeline";
 import { nordnetPortfolio } from "./preprocessors/nordnet_portfolio";
 import { defaultProfile, matchProfile, normalizeRow } from "./profiles";
-import { hashCounts, readSourceRows } from "./read";
+import { readSourceRows } from "./read";
 import { parseCsv } from "./tables";
 import {
   CONFIG_DIR,
@@ -39,7 +39,11 @@ describe("profiles", () => {
     expect(matchProfile("s-pankki_2024_01-2024_12.csv", profiles)?.account).toBe("s-pankki");
     expect(matchProfile("osingot-2023-2024.csv", profiles)?.account).toBe("osingot");
     expect(matchProfile("x-s-pankki.csv", profiles)).toBeUndefined();
-    expect(matchProfile("~s-pankki.csv", profiles)).toBeUndefined();
+    expect(matchProfile("s-pankki~1.csv", profiles)).toBeUndefined();
+  });
+
+  it("matches a stored file name pattern with a repeat inside a repeat", () => {
+    expect(matchProfile("bank-export-2024.csv", [{ ...profile, filePattern: "(\\w+-?)+2024" }])?.id).toBe(profile.id);
   });
 
   it("concatenates several columns into description and info", () => {
@@ -55,6 +59,8 @@ describe("profiles", () => {
 
   it("flips the sign or combines debit and credit columns", () => {
     expect(normalizeRow({ amount: "12" }, { ...profile, sign: { kind: "flip" } }).amount).toBe(-12);
+    // toBe tells 0 from -0
+    expect(normalizeRow({ amount: "0" }, { ...profile, sign: { kind: "flip" } }).amount).toBe(0);
     const dc = { ...profile, sign: { kind: "debitCredit" as const, debit: "out", credit: "in" } };
     expect(normalizeRow({ out: "12,50", in: "" }, dc).amount).toBe(-12.5);
     expect(normalizeRow({ out: "", in: "3" }, dc).amount).toBe(3);
@@ -87,14 +93,14 @@ describe("transaction ids", () => {
 
   it("adds nothing when the same file is imported twice", () => {
     const first = readSourceRows("bank.csv", table(rows), profile);
-    const second = readSourceRows("bank.csv", table(rows), profile, hashCounts(first.rows));
+    const second = readSourceRows("bank.csv", table(rows), profile, storedIds(first.rows));
     expect(second.rows).toEqual([]);
     expect(second.alreadyImported).toHaveLength(3);
   });
 
   it("adds only the new rows of an overlapping export", () => {
     const first = readSourceRows("bank.csv", table(rows.slice(0, 1)), profile);
-    const second = readSourceRows("bank-later.csv", table(rows), profile, hashCounts(first.rows));
+    const second = readSourceRows("bank-later.csv", table(rows), profile, storedIds(first.rows));
     expect(second.alreadyImported).toHaveLength(1);
     expect(second.rows.map((r) => r.txId)).toEqual(
       readSourceRows("x", table(rows), profile)
@@ -103,12 +109,25 @@ describe("transaction ids", () => {
     );
   });
 
-  it("can force-add rows recognised as imported", () => {
-    const first = readSourceRows("bank.csv", table(rows), profile);
-    const forced = readSourceRows("bank.csv", table(rows), profile, hashCounts(first.rows), { forceAdd: true });
-    expect(forced.rows).toHaveLength(3);
-    const all = [...first.rows, ...forced.rows].map((r) => r.txId);
-    expect(new Set(all).size).toBe(6);
+  it("gives a row that the project has its stored id, and a new row never the id of another row", () => {
+    const [shop, , cafe] = readSourceRows("bank.csv", table(rows), profile).rows;
+    // the account of the stored rows got a new name: another content hash, the same ids
+    const stored = [{ ...shop!, txId: "old-1" }];
+    expect(readSourceRows("bank.csv", table(rows), profile, storedIds(stored)).alreadyImported.map((r) => r.txId)).toEqual(["old-1"]);
+    const other = [{ ...shop!, contentHash: "other", txId: cafe!.txId }];
+    const ids = readSourceRows("bank.csv", table(rows), profile, storedIds(other)).rows.map((r) => r.txId);
+    expect(ids).not.toContain(cafe!.txId);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("adds no row again when the project has only higher occurrences of it", () => {
+    const [, second, cafe] = readSourceRows("bank.csv", table(rows), profile).rows;
+    const stored = [second!, { ...second!, occurrence: 3, txId: `${second!.contentHash}-3` }];
+    // the row once, and as many times as its highest occurrence
+    for (const file of [rows.slice(1), [rows[0]!, ...rows]]) {
+      const later = readSourceRows("bank-later.csv", table(file), profile, storedIds(stored));
+      expect(later.rows.map((r) => r.txId)).toEqual([cafe!.txId]);
+    }
   });
 
   it("does not change when the file is renamed or the mapping is edited", () => {
@@ -153,6 +172,11 @@ describe("Nordnet preprocessor", () => {
     const asSet = (t: Table) => t.rows.map((r) => JSON.stringify(Object.fromEntries(t.headers.map((h, i) => [h, r[i] ?? ""])))).sort();
     expect([...actual.headers].sort()).toEqual([...expected.headers].sort());
     expect(asSet(actual)).toEqual(asSet(expected));
+  });
+
+  it("refuses a report that has a new line after each price", () => {
+    const text = decodeText(readBytes(NORDNET_RAW)).replace(/^("?\d+,\d+\s+[A-Z]{3}"?\r?\n)/gim, '$1"9,99"\r\n');
+    expect(() => nordnetPortfolio(new TextEncoder().encode(text))).toThrow("Nordnet report: the layout has changed");
   });
 
   it("splits price and currency and labels cash rows", () => {
@@ -205,7 +229,7 @@ describe("Nordnet preprocessor", () => {
 describe("v2 config importers", () => {
   it("reads the sample profiles", () => {
     const p = profileFromV2Yaml(readText(join(CONFIG_DIR, "source_file_reader/osingot.yml")), "osingot.yml");
-    expect(p).toMatchObject({ filePattern: "osingot", account: "osingot", delimiter: "\\t", dateFormats: "%Y-%m-%d", dayFirst: false });
+    expect(p).toMatchObject({ filePattern: "osingot", account: "osingot", delimiter: "\\t", dateFormats: "%Y-%m-%d" });
     expect(p.columns).toEqual({ date: "Kirjauspäivä", amount: "Summa", description: ["Arvopaperi"], info: ["Tapahtumatyyppi"] });
     expect(sampleProfiles()).toHaveLength(10);
     expect(p.accountColumn).toBeUndefined();
@@ -247,6 +271,23 @@ describe("v2 config importers", () => {
       class: "menot",
       start: "2023-01-01",
     });
+  });
+
+  it("collects the split and target lines it cannot read, and gives a repeated rule id a new one", () => {
+    const splits: string[] = [];
+    const good = "2023-01-01,2023-12-31,a,0.5,x";
+    expect(
+      splitsFromV2Csv(
+        ["start,end,account,share,owner", good, "2023-01-01,2023-13-31,a,0.5,x", "2023-01-01,2023-12-31,a,,x"].join("\n"),
+        splits,
+      ),
+    ).toHaveLength(1);
+    expect(splits).toEqual(["2023-01-01,2023-13-31,a,0.5,x", "2023-01-01,2023-12-31,a,,x"]);
+    const targets: string[] = [];
+    const head = "target_name,start,end,owner,monthly_target_amount,class,category,sub_category";
+    expect(targetsFromV2Csv([head, "food,2023-01-01,2023-12-31,x,,menot,,"].join("\n"), targets)).toEqual([]);
+    expect(targets).toEqual(["food,2023-01-01,2023-12-31,x,,menot,,"]);
+    expect(rulesFromV2Csv("id,description,class\n5,a,menot\n5,b,tulot\n6,c,menot").map((r) => r.id)).toEqual(["5", "5-2", "6"]);
   });
 
   it("cleans strings like helpers.clean_string", () => {

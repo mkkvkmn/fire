@@ -6,7 +6,7 @@ import type { LedgerRow } from "../engine/types";
 import { latestMonth, PRESETS, resolvePeriod, type Period, type Preset } from "../analytics/period";
 import type { Session } from "./session";
 
-export interface ReportFilters {
+interface ReportFilters {
   /** "" = every owner. */
   owner: string;
   preset: Preset;
@@ -65,6 +65,8 @@ export class ReportState {
    * browser stored. Called by main.ts next to flow.reset().
    */
   projectChanged(fresh: boolean): void {
+    // the model and the decided rows of the old project: large, and read by nothing any more
+    this.cache = this.decided = null;
     if (fresh) this.drill = null;
     const v = this.normalised(this.session.state?.project?.getSettings().reportView);
     const view = v
@@ -95,11 +97,6 @@ export class ReportState {
       custom: { from: str(c.from), to: str(c.to) },
       vs: str(o.vs),
     };
-  }
-
-  /** Another project opened: as projectChanged(true). */
-  resetProject(): void {
-    this.projectChanged(true);
   }
 
   subscribe(fn: () => void): void {
@@ -185,13 +182,7 @@ export class ReportState {
     const m = this.model();
     if (!s.project || !m) return [];
     if (this.decided?.revision !== s.revision) {
-      let rules: ReturnType<typeof compileRules> = [];
-      try {
-        rules = compileRules(s.project.getRules());
-      } catch {
-        // a saved rule that does not compile decides nothing here; Asetukset shows the error
-      }
-      const byRule = decidedTransactions(rules, s.project.getSourceRows());
+      const byRule = decidedTransactions(compileRules(s.project.getRules()), s.project.getSourceRows());
       this.decided = { revision: s.revision, byRule };
     }
     const tx = this.decided.byRule.get(id);

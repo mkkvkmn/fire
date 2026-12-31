@@ -24,10 +24,10 @@ import {
 import { addMonths, monthsBack, monthsBetween, shiftPeriod, type Period } from "../../analytics/period";
 import type { ReportState } from "../../app/reportState";
 import type { FireSettings } from "../../storage/project";
-import { renderChart, type Series } from "../../ui/charts";
+import { CHART_WIDTH, renderChart, type Series } from "../../ui/charts";
 import { formatInput, formatNumber } from "../../ui/format";
 import { bindCombos, combo } from "../../ui/combo";
-import { html, raw } from "../../ui/html";
+import { html, option, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon, type IconName } from "../../ui/icons";
 import { PeriodPicker, periodName } from "../../ui/periodPicker";
@@ -208,13 +208,30 @@ function loadView(): { main?: Main; flowTab?: FlowTab; wealthTab?: WealthTab; gr
   }
 }
 
+/** The button that shows and hides the lines under a table line. */
+function expandButton(key: string, open: boolean): string {
+  const label = t(open ? "collapse" : "expand");
+  return html`<button type="button" class="exp" data-exp="${key}" aria-expanded="${String(open)}" title="${label}" aria-label="${label}">
+    ${open ? "−" : "+"}
+  </button>`;
+}
+
+/** The chip over the chart that names the table line it shows, and ends the pick. */
+function rowChip(pick: { label: string } | null): string {
+  if (!pick) return "";
+  return html`<button type="button" class="pill accent chip row-chip" data-rowclear title="${t("rowPickClear")}">
+    ${fmt("rowPickChip", { name: pick.label })} ${raw(icon("x"))}
+  </button>`;
+}
+
 export class OverviewScreen {
-  private main: Main = loadView().main ?? "flows";
-  private flowTab: FlowTab = loadView().flowTab ?? "all";
-  private wealthTab: WealthTab = loadView().wealthTab ?? "all";
-  private grain: Grain | null = loadView().grain ?? null;
+  private readonly stored = loadView();
+  private main: Main = this.stored.main ?? "flows";
+  private flowTab: FlowTab = this.stored.flowTab ?? "all";
+  private wealthTab: WealthTab = this.stored.wealthTab ?? "all";
+  private grain: Grain | null = this.stored.grain ?? null;
   /** The targets picked for the Tunnusluvut rows, by name (used when there are more than fit). */
-  private goals: string[] = loadView().goals ?? [];
+  private goals: string[] = this.stored.goals ?? [];
   /** The targets the card shows now, row by row: what a pick swaps against. */
   private shownGoals: string[] = [];
   private open = new Set<string>();
@@ -236,8 +253,6 @@ export class OverviewScreen {
     private readonly state: ReportState,
   ) {
     this.picker = new PeriodPicker({
-      mode: "range",
-      quick: ["month", "12", "ytd", "prev", "all"],
       first: () => this.state.model()?.firstMonth ?? "",
       last: () => this.state.model()?.lastMonth ?? "",
       onChange: (from, to) => this.state.set({ preset: "custom", custom: { from, to } }),
@@ -298,7 +313,7 @@ export class OverviewScreen {
     }
     this.picker.set(p.from, p.to);
     const vsSel = html`<select data-rf="vs" aria-label="${t("comparison")}">
-      ${raw((["prevYear", "target", "none"] as const).map((v) => html`<option value="${v}" ${raw(this.state.filters.vs === v ? "selected" : "")}>${v === "prevYear" ? this.earlierText("vsPrevYear", "vsYearsEarlier") : t(VS_LABEL[v])}</option>`).join(""))}
+      ${raw((["prevYear", "target", "none"] as const).map((v) => option(v, v === "prevYear" ? this.earlierText("vsPrevYear", "vsYearsEarlier") : t(VS_LABEL[v]), this.state.filters.vs === v)).join(""))}
     </select>`;
     this.root.innerHTML = html` <div class="page-head">
         <div>
@@ -386,7 +401,7 @@ export class OverviewScreen {
         const g = all.find((x) => x.name === name)!;
         const label = pick
           ? html`<select data-o="goalPick" data-i="${i}" class="goal-pick" aria-label="${fmt("goalPick", { n: i + 1 })}">
-              ${raw(all.map((x) => html`<option value="${x.name}" ${x === g ? "selected" : ""}>${x.name}</option>`).join(""))}
+              ${raw(all.map((x) => option(x.name, x.name, x === g)).join(""))}
             </select>`
           : html`${g.name}`;
         const ratio = g.goal === 0 ? null : g.actual / g.goal;
@@ -403,10 +418,6 @@ export class OverviewScreen {
         );
       })
       .join("");
-  }
-
-  private delta(now: number, before: number | null, goodUp: boolean, text?: string): string {
-    return deltaHtml(now, before, goodUp, text);
   }
 
   // ---- YHTEENVETO
@@ -427,12 +438,11 @@ export class OverviewScreen {
       vs === "none" ? null : vs === "target" ? saastoPct(this.state.targetModel()!, p) : saastoPct(m, shiftPeriod(p, -this.back()));
     const spDelta =
       sp !== null && spBefore !== null
-        ? this.delta(sp, spBefore, true, fmt("ppUnit", { n: formatNumber((sp - spBefore) * 100, { change: true }) }))
+        ? deltaHtml(sp, spBefore, true, fmt("ppUnit", { n: formatNumber((sp - spBefore) * 100, { change: true }) }))
         : "";
     const kv = kassaVuosina(m, snap);
     const kvBefore = before ? kassaVuosina(m, before) : null;
-    const kvDelta =
-      kv !== null && kvBefore !== null ? this.delta(kv, kvBefore, true, fmt("yearsUnit", { n: nf(kv - kvBefore, true) })) : "";
+    const kvDelta = kv !== null && kvBefore !== null ? deltaHtml(kv, kvBefore, true, fmt("yearsUnit", { n: nf(kv - kvBefore, true) })) : "";
     const key = html`<section class="card kv-card hero">
       <h2>${t("cardKeyFigures")}</h2>
       <div class="kv">
@@ -449,9 +459,9 @@ export class OverviewScreen {
     const flows = html`<section class="card kv-card">
       <h2>${t("tabFlows")}</h2>
       <div class="kv">
-        ${raw(row("income", t("tulot"), "", num(eur(ti), { filter: { class: "tulot" }, period: p }), this.delta(ti, this.compare(m, p, tulot), true)))}
-        ${raw(row("spend", t("menot"), "", num(eur(me), { filter: { class: "menot" }, period: p }), this.delta(me, this.compare(m, p, menot), false)))}
-        ${raw(row("coins", t("savedLabel"), t("savedSub"), eur(sa), this.delta(sa, this.compare(m, p, saasto), true)))}
+        ${raw(row("income", t("tulot"), "", num(eur(ti), { filter: { class: "tulot" }, period: p }), deltaHtml(ti, this.compare(m, p, tulot), true)))}
+        ${raw(row("spend", t("menot"), "", num(eur(me), { filter: { class: "menot" }, period: p }), deltaHtml(me, this.compare(m, p, menot), false)))}
+        ${raw(row("coins", t("savedLabel"), t("savedSub"), eur(sa), deltaHtml(sa, this.compare(m, p, saasto), true)))}
       </div>
     </section>`;
 
@@ -467,10 +477,10 @@ export class OverviewScreen {
     const wealth = html`<section class="card kv-card">
       <h2>${t("tabWealth")}</h2>
       <div class="kv">
-        ${raw(row("assets", t("varat"), fmt("atMonthEnd", { m: mmyyyy(snap) }), num(eur(va), at({ class: "varat" })), this.delta(va, vaB, true)))}
+        ${raw(row("assets", t("varat"), fmt("atMonthEnd", { m: mmyyyy(snap) }), num(eur(va), at({ class: "varat" })), deltaHtml(va, vaB, true)))}
         ${raw(row("debt", t("velat"), "", num(eur(ve), at({ class: "velat" })), ve === 0 ? "" : debtDelta(ve, veB)))}
-        ${raw(row("scale", t("nettovarallisuus"), t("netSub"), eur(net), this.delta(net, netB, true)))}
-        ${raw(row("invest", t("sijoitusvarallisuus"), "", num(eur(inv), at({ categories: ["sijoitusvarallisuus", "sijoitusvelat"] })), this.delta(inv, invB, true)))}
+        ${raw(row("scale", t("nettovarallisuus"), t("netSub"), eur(net), deltaHtml(net, netB, true)))}
+        ${raw(row("invest", t("sijoitusvarallisuus"), "", num(eur(inv), at({ categories: ["sijoitusvarallisuus", "sijoitusvelat"] })), deltaHtml(inv, invB, true)))}
       </div>
     </section>`;
     return html`<div class="grid g-3 sections">${raw(key)}${raw(flows)}${raw(wealth)}</div>`;
@@ -548,23 +558,12 @@ export class OverviewScreen {
       .map((x) => tabButton({ data: "flowtab", id: x, selected: this.flowTab === x, label: t(x === "all" ? "summaryTitle" : x) }))
       .join("");
     // a picked column focuses the table on its months; the table's numbers open the rows
-    if (this.focus && !bs.some((b) => b.period.from === this.focus!.from && b.period.to === this.focus!.to)) this.focus = null;
-    const picked = this.focus ? bs.findIndex((b) => b.period.from === this.focus!.from && b.period.to === this.focus!.to) : null;
+    const picked = this.pickedColumn(bs);
     const tp = this.focus ?? p;
-    // the focus chip (or how to focus) sits in the table's empty top-left cell
-    this.tableLead = this.focus
-      ? html`<button type="button" class="pill accent chip" data-focusclear title="${t("focusClear")}">
-          ${fmt("focusChip", { p: periodName(this.focus.from, this.focus.to) })} ${raw(icon("x"))}
-        </button>`
-      : html`<span class="muted small focus-hint">${t(this.flowTab === "all" ? "focusHintColumn" : "focusHint")}</span>`;
+    this.tableLead = this.focusLead(periodName(tp.from, tp.to), this.flowTab === "all");
     // a line picked in the table belongs to its tab: another tab has other lines
     if (this.rowPick && this.rowPick.kind !== this.flowTab) this.rowPick = null;
     const rp = this.rowPick;
-    const rowChip = rp
-      ? html`<button type="button" class="pill accent chip row-chip" data-rowclear title="${t("rowPickClear")}">
-          ${fmt("rowPickChip", { name: rp.label })} ${raw(icon("x"))}
-        </button>`
-      : "";
     let chart: string;
     let table: string;
     if (this.flowTab === "all") {
@@ -572,7 +571,7 @@ export class OverviewScreen {
         title: t("chartFlowsAll"),
         categories: bs.map((b) => b.label),
         axis: bs.map((b) => b.axis),
-        width: 1000,
+        width: CHART_WIDTH,
         series: [
           { name: t("tulot"), role: "tulot", kind: "bar", values: bs.map((b) => tulot(m, b.period)) },
           { name: t("menot"), role: "menot", kind: "bar", values: bs.map((b) => menot(m, b.period)) },
@@ -598,7 +597,7 @@ export class OverviewScreen {
         title: fmt("chartFlowOne", { name: rp ? `${t(kind)}: ${rp.label}` : t(kind) }),
         categories: bs.map((b) => b.label),
         axis: bs.map((b) => b.axis),
-        width: 1000,
+        width: CHART_WIDTH,
         series: [
           { name, role: kind === "menot" ? "menot" : "tulot", kind: "bar", values: v.now },
           ...this.compareSeries(m, bs, name, spec.measure, "bar", rp?.filter),
@@ -611,7 +610,7 @@ export class OverviewScreen {
     }
     return html`<div class="card-bar">
         <div class="tabs pills" role="tablist">${raw(pills)}</div>
-        ${raw(rowChip)}
+        ${raw(rowChip(rp))}
         <span class="grow"></span>
         ${raw(this.grainSwitch(grain))}
       </div>
@@ -639,6 +638,23 @@ export class OverviewScreen {
           .join(""),
       )}
     </div>`;
+  }
+
+  /** The chart column the table is focused on, or null. A focus on a column that is gone ends. */
+  private pickedColumn(bs: Bucket[]): number | null {
+    const f = this.focus;
+    const at = f ? bs.findIndex((b) => b.period.from === f.from && b.period.to === f.to) : -1;
+    if (at < 0) this.focus = null;
+    return at < 0 ? null : at;
+  }
+
+  /** The table's empty top-left cell: the focus chip, or how to focus (`columnOnly`: the table's lines cannot be picked). */
+  private focusLead(name: string, columnOnly: boolean): string {
+    return this.focus
+      ? html`<button type="button" class="pill accent chip" data-focusclear title="${t("focusClear")}">
+          ${fmt("focusChip", { p: name })} ${raw(icon("x"))}
+        </button>`
+      : html`<span class="muted small focus-hint">${t(columnOnly ? "focusHintColumn" : "focusHint")}</span>`;
   }
 
   /** Focuses the table on a chart column; the same column again clears it. */
@@ -778,18 +794,7 @@ export class OverviewScreen {
         const key = `${kind}${path}/${n.label}`;
         const kids = n.children.filter(shown);
         const open = this.open.has(key);
-        const exp = kids.length
-          ? html`<button
-              type="button"
-              class="exp"
-              data-exp="${key}"
-              aria-expanded="${String(open)}"
-              title="${open ? t("collapse") : t("expand")}"
-              aria-label="${open ? t("collapse") : t("expand")}"
-            >
-              ${open ? "−" : "+"}
-            </button>`
-          : html`<span class="exp-ph"></span>`;
+        const exp = kids.length ? expandButton(key, open) : html`<span class="exp-ph"></span>`;
         const share = total === 0 ? null : n.amount / total;
         const own = Object.fromEntries(Object.entries(n.filter).filter(([k]) => !(k in spec.base))) as RowFilter;
         // the name shows the line alone in the chart: "asuminen", or "asuminen › sähkö" for a line under another
@@ -809,7 +814,7 @@ export class OverviewScreen {
                 ${n.label || t("unnamed")}
               </button>
             </td>
-            ${raw(this.flowCells(m, p, spec.measure, own, n.amount, share, goodUp, n.filter))}
+            ${raw(this.flowCells(n.model, p, spec.measure, own, n.amount, share, goodUp, n.filter))}
           </tr>`,
         );
         if (open) walk(kids, depth + 1, `${path}/${n.label}`);
@@ -841,15 +846,10 @@ export class OverviewScreen {
           .find((mo) => m.hasData(mo)) ?? b.period.to,
     );
     // a picked column moves the table to that column's month, as in Tulot & menot
-    if (this.focus && !bs.some((b) => b.period.from === this.focus!.from && b.period.to === this.focus!.to)) this.focus = null;
-    const picked = this.focus ? bs.findIndex((b) => b.period.from === this.focus!.from && b.period.to === this.focus!.to) : null;
+    const picked = this.pickedColumn(bs);
     const snap = picked === null ? (snapshotMonth(m, p) ?? p.to) : months[picked]!;
     const before = this.vs() === "none" ? null : addMonths(snap, -this.back());
-    this.tableLead = this.focus
-      ? html`<button type="button" class="pill accent chip" data-focusclear title="${t("focusClear")}">
-          ${fmt("focusChip", { p: mmyyyy(snap) })} ${raw(icon("x"))}
-        </button>`
-      : html`<span class="muted small focus-hint">${t(this.wealthTab === "all" ? "focusHintColumn" : "focusHint")}</span>`;
+    this.tableLead = this.focusLead(mmyyyy(snap), this.wealthTab === "all");
     const has = months.map((mo) => m.hasData(mo));
     const pills = (["all", "varat", "velat"] as WealthTab[])
       .map((x) => tabButton({ data: "wealthtab", id: x, selected: this.wealthTab === x, label: t(x === "all" ? "summaryTitle" : x) }))
@@ -858,7 +858,7 @@ export class OverviewScreen {
       // a quarter or a year names the month its balance is from
       categories: bs.map((b, i) => (grain === "month" ? b.label : `${b.label} (${mmyyyy(months[i]!)})`)),
       axis: bs.map((b) => b.axis),
-      width: 1000,
+      width: CHART_WIDTH,
       format: (v: number) => eur(v),
     };
     const val = (f: RowFilter) => months.map((mo, i) => (has[i] ? balance(m, mo, f) : null));
@@ -874,11 +874,6 @@ export class OverviewScreen {
     // a line picked in the table belongs to its tab
     if (this.balPick && this.balPick.cls !== this.wealthTab) this.balPick = null;
     const bp = this.balPick;
-    const balChip = bp
-      ? html`<button type="button" class="pill accent chip row-chip" data-rowclear title="${t("rowPickClear")}">
-          ${fmt("rowPickChip", { name: bp.label })} ${raw(icon("x"))}
-        </button>`
-      : "";
     let chart: string;
     if (this.wealthTab === "all") {
       chart = renderChart({
@@ -938,7 +933,7 @@ export class OverviewScreen {
     }
     return html`<div class="card-bar">
         <div class="tabs pills" role="tablist">${raw(pills)}</div>
-        ${raw(balChip)}
+        ${raw(rowChip(bp))}
         <span class="grow"></span><span class="small muted">${t(grain === "month" ? "balanceAtMonthEnd" : "balanceAtPeriodEnd")}</span>
         ${raw(this.grainSwitch(grain))}
       </div>
@@ -1041,19 +1036,7 @@ export class OverviewScreen {
     )) {
       const key = `bal/${cls}/${c}`;
       const open = this.open.has(key);
-      const exp =
-        subs.size > 1
-          ? html`<button
-              type="button"
-              class="exp"
-              data-exp="${key}"
-              aria-expanded="${String(open)}"
-              title="${open ? t("collapse") : t("expand")}"
-              aria-label="${open ? t("collapse") : t("expand")}"
-            >
-              ${open ? "−" : "+"}
-            </button>`
-          : "";
+      const exp = subs.size > 1 ? expandButton(key, open) : "";
       const v = balance(m, snap, { class: cls, category: c });
       const cName = c || t("unnamed");
       body.push(
@@ -1152,17 +1135,10 @@ export class OverviewScreen {
     // chart 1: year-end investments, actual then forecast, with the target line
     const firstY = Number(m.firstMonth.slice(0, 4));
     const lastY = Number(last.slice(0, 4));
-    const actualYears: { year: number; value: number; need: number; spend: number }[] = [];
+    const actualYears: { year: number; value: number }[] = [];
     for (let y = firstY; y <= lastY; y++) {
       const snap = [...monthsBetween(`${y}-01`, `${y}-12`)].reverse().find((mo) => mo <= last && hasInvestments(m, mo));
-      if (!snap) continue;
-      const sp = avg12(m, snap, menot) ?? 0;
-      actualYears.push({
-        year: y,
-        value: sijoitusvarallisuus(m, snap),
-        need: (sp * 12 * multiple) / (1 - Math.min(f.tax, 95) / 100),
-        spend: sp,
-      });
+      if (snap) actualYears.push({ year: y, value: sijoitusvarallisuus(m, snap) });
     }
     const forecast = r.years.filter((x) => x.year > lastY);
     const labels = [...actualYears.map((x) => String(x.year)), ...forecast.map((x) => String(x.year))];
@@ -1171,7 +1147,7 @@ export class OverviewScreen {
       title: t("fireChart1"),
       caption: false,
       categories: labels,
-      width: 1000,
+      width: CHART_WIDTH,
       height: 280,
       overlay: true,
       series: [
@@ -1208,7 +1184,7 @@ export class OverviewScreen {
       title: t("fireChart2"),
       caption: false,
       categories: years.map((x) => String(x.year)),
-      width: 1000,
+      width: CHART_WIDTH,
       height: 240,
       series: [
         { name: t("fireSpendAvg"), role: "menot", kind: "bar", values: years.map((x) => x.spend) },
@@ -1345,6 +1321,12 @@ export class OverviewScreen {
     } else if (b.dataset.o === "fireReset") {
       this.saveFire({ ...this.fire, spend: null });
     }
+  }
+
+  /** Another project is shown, or none: the picked targets are names from the old one, and leave this browser. */
+  projectChanged(): void {
+    this.goals = [];
+    this.saveView();
   }
 
   private saveView(): void {

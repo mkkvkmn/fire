@@ -2,7 +2,7 @@
 // free-text search over every source column, CSV export of the shown rows, and an editor under a
 // row to correct its transaction.
 import { matches, type RowFilter } from "../../analytics/measures";
-import { monthsBetween, type Period } from "../../analytics/period";
+import type { Period } from "../../analytics/period";
 import type { ReportState } from "../../app/reportState";
 import type { Session } from "../../app/session";
 import { ledgerToCsv } from "../../engine/exportCsv";
@@ -32,7 +32,7 @@ import { ask } from "../../ui/dialog";
 import { downloadFile } from "../../storage/projectFile";
 import { formatCount, formatDate, formatInput, formatMoney, formatPercent } from "../../ui/format";
 import { CLASSES, CLASS_LABEL, classification } from "../../ui/classification";
-import { html, raw } from "../../ui/html";
+import { html, option, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon } from "../../ui/icons";
 import { PeriodPicker } from "../../ui/periodPicker";
@@ -81,6 +81,51 @@ function compareRows(key: SortKey): (a: LedgerRow, b: LedgerRow) => number {
   }
 }
 
+/** The rows of the pool that every filter leaves, in the chosen order. */
+export function filterRows(
+  pool: readonly LedgerRow[],
+  o: {
+    period: Period;
+    filter: RowFilter;
+    query: string;
+    /** Every source column of a transaction as one lower-case string (RowsScreen.sources). */
+    sources: ReadonlyMap<string, string>;
+    /** Given: only the rows that one of these corrections changed. */
+    fixesByTx: ReadonlyMap<string, Fix[]> | null;
+    sort: { key: SortKey; desc: boolean };
+  },
+): LedgerRow[] {
+  const q = o.query.trim().toLowerCase();
+  const found = (r: LedgerRow) => {
+    const own = [
+      r.date,
+      r.account,
+      r.description,
+      r.info,
+      r.class,
+      r.category,
+      r.subCategory,
+      r.ruleId,
+      r.sourceFile,
+      r.owner,
+      String(r.amount),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return own.includes(q) || (o.sources.get(r.txId) ?? "").includes(q);
+  };
+  const compare = compareRows(o.sort.key);
+  return pool
+    .filter((r) => r.month >= o.period.from && r.month <= o.period.to && matches(r, o.filter))
+    .filter((r) => !o.fixesByTx || fixOf(r, o.fixesByTx.get(r.txId) ?? []) !== undefined)
+    .filter((r) => !q || found(r))
+    .sort((a, b) => {
+      const c = compare(a, b);
+      // rows that tie stay newest first
+      return (o.sort.desc ? -c : c) || b.date.localeCompare(a.date) || a.rowId.localeCompare(b.rowId);
+    });
+}
+
 export class RowsScreen {
   private local: RowFilter = {};
   private query = "";
@@ -106,8 +151,6 @@ export class RowsScreen {
     private readonly session: Session,
   ) {
     this.picker = new PeriodPicker({
-      mode: "range",
-      quick: ["month", "12", "ytd", "prev", "all"],
       first: () => this.state.model()?.firstMonth ?? "",
       last: () => this.state.model()?.lastMonth ?? "",
       onChange: (from, to) => {
@@ -198,7 +241,6 @@ export class RowsScreen {
     if (!m || !barPeriod) return null;
     const drill = this.state.drill;
     const p: Period = drill?.period ?? barPeriod;
-    const months = new Set(monthsBetween(p.from, p.to));
     const pool =
       drill?.target !== undefined
         ? this.state.targetRows(drill.target, p)
@@ -208,36 +250,14 @@ export class RowsScreen {
             ? m.targets
             : m.rows;
     const filter: RowFilter = { ...this.local, ...(drill?.filter ?? {}) };
-    const q = this.query.trim().toLowerCase();
-    const src = q ? this.sources() : null;
-    const fixesByTx = this.onlyFixed ? this.fixesByTx() : null;
-    const rows = pool
-      .filter((r) => months.has(r.month) && matches(r, filter))
-      .filter((r) => !fixesByTx || fixOf(r, fixesByTx.get(r.txId) ?? []) !== undefined)
-      .filter((r) => {
-        if (!q) return true;
-        const own = [
-          r.date,
-          r.account,
-          r.description,
-          r.info,
-          r.class,
-          r.category,
-          r.subCategory,
-          r.ruleId,
-          r.sourceFile,
-          r.owner,
-          String(r.amount),
-        ]
-          .join(" ")
-          .toLowerCase();
-        return own.includes(q) || (src?.get(r.txId) ?? "").includes(q);
-      })
-      .sort((a, b) => {
-        const c = compareRows(this.sort.key)(a, b);
-        // rows that tie stay newest first
-        return (this.sort.desc ? -c : c) || b.date.localeCompare(a.date) || a.rowId.localeCompare(b.rowId);
-      });
+    const rows = filterRows(pool, {
+      period: p,
+      filter,
+      query: this.query,
+      sources: this.query.trim() ? this.sources() : new Map(),
+      fixesByTx: this.onlyFixed ? this.fixesByTx() : null,
+      sort: this.sort,
+    });
     return { rows, period: p, filter };
   }
 
@@ -262,7 +282,7 @@ export class RowsScreen {
     this.picker.set(p.from, p.to);
     const drill = this.state.drill;
     const total = rows.reduce((s, r) => s + r.amount, 0);
-    const inPeriod = m.rows.filter((r) => monthsBetween(p.from, p.to).includes(r.month));
+    const inPeriod = m.rows.filter((r) => r.month >= p.from && r.month <= p.to);
     const values = (key: "class" | "category" | "subCategory") =>
       [...new Set(inPeriod.filter((r) => matches(r, { ...filter, [key]: undefined })).map((r) => r[key].toLowerCase()))]
         .filter(Boolean)
@@ -274,7 +294,7 @@ export class RowsScreen {
         <option value="">${all}</option>
         ${raw(
           values(key)
-            .map((v) => html`<option value="${v}" ${raw(v === cur ? "selected" : "")}>${v}</option>`)
+            .map((v) => option(v, v, v === cur))
             .join(""),
         )}
       </select>`;
@@ -286,7 +306,7 @@ export class RowsScreen {
     if (account && !accounts.includes(account)) accounts.unshift(account);
     const accountSelect = html`<select data-rowf="account" aria-label="${t("allAccounts")}">
       <option value="">${t("allAccounts")}</option>
-      ${raw(accounts.map((v) => html`<option value="${v}" ${raw(v === account ? "selected" : "")}>${v}</option>`).join(""))}
+      ${raw(accounts.map((v) => option(v, v, v === account)).join(""))}
     </select>`;
     const middle = html`<label class="search"
         >${raw(icon("search"))}<input
@@ -549,12 +569,12 @@ export class RowsScreen {
             t("fieldClass"),
             html`<select data-fixv="class">
               <option value="">${t("bulkKeep")}</option>
-              ${raw(CLASSES.map((c) => html`<option value="${c}">${t(CLASS_LABEL[c]!)}</option>`).join(""))}
+              ${raw(CLASSES.map((c) => option(c, t(CLASS_LABEL[c]!))).join(""))}
             </select>`,
           ),
         )}
-        ${raw(field(t("fieldCategory"), combo("category", "", { label: "category", attrs: html`data-fixv="category"` })))}
-        ${raw(field(t("fieldSubCategory"), combo("subCategory", "", { label: "subCategory", attrs: html`data-fixv="subCategory"` })))}
+        ${raw(field(t("fieldCategory"), combo("category", "", { label: t("fieldCategory"), attrs: html`data-fixv="category"` })))}
+        ${raw(field(t("fieldSubCategory"), combo("subCategory", "", { label: t("fieldSubCategory"), attrs: html`data-fixv="subCategory"` })))}
       </div>
       <div class="actions">
         <span class="small muted">${t("bulkHint")}</span><span class="grow"></span>
@@ -700,6 +720,19 @@ export class RowsScreen {
     }
   }
 
+  /** Another project is shown, or none: the filters, the sort and the open and ticked rows are of the old one. */
+  projectChanged(): void {
+    this.local = {};
+    this.query = "";
+    this.onlyFixed = false;
+    this.sort = { key: "date", desc: true };
+    this.limit = PAGE;
+    this.openRow = this.fixRow = null;
+    this.selected.clear();
+    this.bulkOpen = false;
+    this.bulkLeft = null;
+  }
+
   /** True when a filter of this page (not the report bar's period or member) is set. */
   private filtered(): boolean {
     return (
@@ -759,11 +792,10 @@ export class RowsScreen {
     const orig = this.original(r.txId);
     if (!p || !orig) return wrap(html`<p class="small bad-text">${t("fixNoRow")}</p>`);
     const fix = fixes.find((f) => f.txId === r.txId && !f.parts);
-    const opt = (v: string, label: string, sel: boolean) => html`<option value="${v}" ${raw(sel ? "selected" : "")}>${label}</option>`;
     const cls = r.class.toLowerCase();
     const field = (label: string, input: string) => html`<label class="field">${label}${raw(input)}</label>`;
-    const text = (k: string, v: string, choices = false) =>
-      choices ? combo(k, v, { label: k, attrs: html`data-fixv="${k}"` }) : html`<input data-fixv="${k}" value="${v}" />`;
+    const text = (k: string, v: string) => html`<input data-fixv="${k}" value="${v}" />`;
+    const choices = (k: string, v: string, label: string) => field(label, combo(k, v, { label, attrs: html`data-fixv="${k}"` }));
     const was = [
       formatDate(orig.date),
       orig.description,
@@ -781,12 +813,11 @@ export class RowsScreen {
             field(
               t("fieldClass"),
               html`<select data-fixv="class">
-                ${raw(cls ? "" : opt("", "-", true))}${raw(CLASSES.map((c) => opt(c, t(CLASS_LABEL[c]!), cls === c)).join(""))}
+                ${raw(cls ? "" : option("", "-", true))}${raw(CLASSES.map((c) => option(c, t(CLASS_LABEL[c]!), cls === c)).join(""))}
               </select>`,
             ),
           )}
-          ${raw(field(t("fieldCategory"), text("category", r.category, true)))}
-          ${raw(field(t("fieldSubCategory"), text("subCategory", r.subCategory, true)))}
+          ${raw(choices("category", r.category, t("fieldCategory")))} ${raw(choices("subCategory", r.subCategory, t("fieldSubCategory")))}
         </div>
         <div class="actions">
           <span class="small muted">${t("fixEditHint")}</span><span class="grow"></span>

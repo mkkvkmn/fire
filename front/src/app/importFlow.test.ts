@@ -3,7 +3,7 @@
 import type { SqlJsStatic } from "sql.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { defaultProfile } from "../engine/profiles";
-import { addRule, deleteTransaction, importFile } from "../project/service";
+import { deleteTransaction, importFile, saveDraft } from "../project/service";
 import { Project } from "../storage/project";
 import { loadSqlJs } from "../storage/sqljs";
 import { classifiedLines, groupRows, ImportFlow, matchesSearch, type RowGroup, takenOffWaiting, visibleGroups } from "./importFlow";
@@ -118,15 +118,19 @@ describe("ImportFlow.restage", () => {
   it("does not re-read the staged files after a rule change", () => {
     const { flow, project } = stagedFlow();
     const read = vi.spyOn(flow.staging, "read");
-    addRule(project, {
-      id: "1",
-      account: "",
-      description: "corner",
-      info: "",
-      amount: "any",
-      class: "menot",
-      category: "Food",
-      subCategory: "",
+    saveDraft(project, {
+      rules: [
+        {
+          id: "1",
+          account: "",
+          description: "corner",
+          info: "",
+          amount: "any",
+          class: "menot",
+          category: "Food",
+          subCategory: "",
+        },
+      ],
     });
     flow.restage();
     expect(read).not.toHaveBeenCalled();
@@ -158,15 +162,19 @@ describe("ImportFlow.restage", () => {
     project.setSettings({ defaultOwner: "a" });
     project.setProfiles([bank]);
     importFile(project, "bank.csv", file, bank);
-    addRule(project, {
-      id: "1",
-      account: "",
-      description: "Corner",
-      info: "",
-      amount: "any",
-      class: "menot",
-      category: "Food",
-      subCategory: "",
+    saveDraft(project, {
+      rules: [
+        {
+          id: "1",
+          account: "",
+          description: "Corner",
+          info: "",
+          amount: "any",
+          class: "menot",
+          category: "Food",
+          subCategory: "",
+        },
+      ],
     });
     const flow = new ImportFlow({ state: { project, revision: 0 } } as unknown as Session);
     // the same file again with two rows added: one a rule decides, one whose date does not read
@@ -175,17 +183,18 @@ describe("ImportFlow.restage", () => {
     );
     flow.staging.add(project, [{ name: "bank.csv", bytes: grown }]);
     expect(flow.stagedCounts()).toEqual({ files: 1, fresh: 1, unreadable: 1, already: 1, overlap: 0 });
-    const lines = flow.classifiedLines([]);
+    const { lines, oldLines, already } = flow.classifiedLines([]);
     const dates = (ls: typeof lines) => ls.map((l) => [l.rule.id, l.group.rows.map((r) => r.fields.date)]);
     expect(dates(lines)).toEqual([["1", ["2024-02-02"]]]);
-    expect(dates(flow.oldLines)).toEqual([["1", ["2024-02-01"]]]);
-    expect(flow.alreadyStats).toEqual({ total: 1, listed: 1, fixed: 0, out: 0, other: 0 });
+    expect(dates(oldLines)).toEqual([["1", ["2024-02-01"]]]);
+    expect(already).toEqual({ total: 1, listed: 1, fixed: 0, out: 0, other: 0 });
     // the old row is deleted from the reports: it leaves the list, and the count says where it went
     deleteTransaction(project, project.getSourceRows()[0]!.txId);
     flow.touch();
-    expect(flow.classifiedLines([]).map((l) => l.group.rows.length)).toEqual([1]);
-    expect(flow.oldLines).toEqual([]);
-    expect(flow.alreadyStats).toEqual({ total: 1, listed: 0, fixed: 0, out: 1, other: 0 });
+    const after = flow.classifiedLines([]);
+    expect(after.lines.map((l) => l.group.rows.length)).toEqual([1]);
+    expect(after.oldLines).toEqual([]);
+    expect(after.already).toEqual({ total: 1, listed: 0, fixed: 0, out: 1, other: 0 });
   });
 
   it("counts a file whose only new row cannot be read as nothing new", () => {

@@ -10,21 +10,10 @@ const CASH = /likvidit varat/i;
 const DATE = /(\d{1,2}\.\d{1,2}\.\d{4})/;
 const CURRENCY = /^\d+,\d+\s+[A-Z]{3}$/i;
 
-export const NORDNET_COLUMNS = [
-  "date",
-  "account",
-  "stock",
-  "change",
-  "market_value",
-  "price",
-  "purchase_price",
-  "qty",
-  "share",
-  "currency",
-];
+const NORDNET_COLUMNS = ["date", "account", "stock", "change", "market_value", "price", "purchase_price", "qty", "share", "currency"];
 
 /** The report's lines, unquoted, blank lines dropped (as pandas read_csv with a "|" delimiter). */
-export function reportLines(text: string): string[] {
+function reportLines(text: string): string[] {
   const parsed = Papa.parse<string[]>(text.replace(/^\uFEFF/, ""), { delimiter: "|", skipEmptyLines: true });
   return parsed.data.map((r) => r.join("|"));
 }
@@ -93,6 +82,10 @@ export function nordnetPortfolio(bytes: Uint8Array): Table {
     }
     if (l in row && l !== "date" && l !== "account" && l !== "stock") {
       throw new Error(`Nordnet report: duplicate ${l} for ${stock} on ${date[i]}`);
+    }
+    // the lines are named by their place after the price: when the report gets a new line, all of them move
+    if (l === "share" && !t.trim().endsWith("%")) {
+      throw new Error(`Nordnet report: the layout has changed, the share of ${stock} is "${t}"`);
     }
     row[l] = t;
   });

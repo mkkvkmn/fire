@@ -50,7 +50,6 @@ export function profileFromV2Yaml(text: string, fallbackName: string): SourcePro
     ...(columns.account ? { accountColumn: columns.account } : {}),
     delimiter: top.delimiter ? top.delimiter.replace(/^\\\\t$/, "\\t") : ",",
     dateFormats: top.date_format ?? "%d.%m.%Y",
-    dayFirst: (top.day_first ?? "").toUpperCase() === "TRUE",
     decimalSeparator: ",",
     columns: {
       date: columns.date ?? "",
@@ -61,11 +60,24 @@ export function profileFromV2Yaml(text: string, fallbackName: string): SourcePro
   });
 }
 
+/** v2 lets an id be empty or repeat; v3 keys by id, so those get a suffix. */
+function uniqueIds(empty: string): (id: string) => string {
+  const used = new Set<string>();
+  return (id) => {
+    const stem = id || empty;
+    let out = id || `${stem}-1`;
+    for (let n = 2; used.has(out); n++) out = `${stem}-${n}`;
+    used.add(out);
+    return out;
+  };
+}
+
 export function rulesFromV2Csv(text: string): Rule[] {
+  const uniqueId = uniqueIds("");
   return records(text)
     .filter((r) => (r.id ?? "") !== "")
     .map((r) => ({
-      id: r.id ?? "",
+      id: uniqueId(r.id ?? ""),
       account: r.account ?? "",
       description: r.description ?? "",
       info: r.info ?? "",
@@ -76,22 +88,33 @@ export function rulesFromV2Csv(text: string): Rule[] {
     }));
 }
 
-export function splitsFromV2Csv(text: string): Split[] {
+/** The number in a v2 config file, NaN when it is empty. */
+const configNumber = (text = "") => (text === "" ? NaN : Number(text));
+
+/** The splits; a line whose date or share cannot be read is left out and added to `unread`. */
+export function splitsFromV2Csv(text: string, unread: string[] = []): Split[] {
   return records(text).flatMap((r) => {
     const start = parseConfigDate(r.start ?? "");
     const end = parseConfigDate(r.end ?? "");
-    const share = Number(r.share);
-    if (!start || !end || !Number.isFinite(share)) return [];
+    const share = configNumber(r.share);
+    if (!start || !end || !Number.isFinite(share)) {
+      unread.push(Object.values(r).join(","));
+      return [];
+    }
     return [{ start, end, account: r.account ?? "", share, owner: r.owner ?? "" }];
   });
 }
 
-export function targetsFromV2Csv(text: string): Target[] {
+/** The targets; a line whose date or amount cannot be read is left out and added to `unread`. */
+export function targetsFromV2Csv(text: string, unread: string[] = []): Target[] {
   return records(text).flatMap((r) => {
     const start = parseConfigDate(r.start ?? "");
     const end = parseConfigDate(r.end ?? "");
-    const amount = Number(r.monthly_target_amount);
-    if (!start || !end || !Number.isFinite(amount)) return [];
+    const amount = configNumber(r.monthly_target_amount);
+    if (!start || !end || !Number.isFinite(amount)) {
+      unread.push(Object.values(r).join(","));
+      return [];
+    }
     return [
       {
         name: r.target_name ?? "",
@@ -108,7 +131,7 @@ export function targetsFromV2Csv(text: string): Target[] {
 }
 
 /** A v2 fix: the Fix fields plus the old transaction_id prefix. */
-export interface V2Fix extends Omit<Fix, "txId"> {
+interface V2Fix extends Omit<Fix, "txId"> {
   legacyId: string;
 }
 
@@ -134,7 +157,7 @@ export function cleanString(value: string): string {
 }
 
 /** Python's str() of a float: integers keep a ".0". */
-export function pyFloat(n: number): string {
+function pyFloat(n: number): string {
   if (Number.isInteger(n) && Math.abs(n) < 1e16) return `${n}.0`;
   return String(n);
 }
@@ -158,7 +181,7 @@ function legacyParts(row: LedgerRow, withFile: boolean): string {
   return cleanString(parts.join("__").toLowerCase());
 }
 
-export interface FixMapping {
+interface FixMapping {
   fixes: Fix[];
   unmatched: V2Fix[];
 }
@@ -180,16 +203,8 @@ export function mapFixesToTxIds(v2fixes: V2Fix[], unfixedLedger: LedgerRow[]): F
   const ids = unfixedLedger.map((r) => ({ row: r, id: legacyId(r), noFile: legacyParts(r, false) }));
   const fixes: Fix[] = [];
   const unmatched: V2Fix[] = [];
-  // v2 lets a fix id be empty or repeat; v3 keys fixes by id, so those get a suffix (order stays,
-  // so a later fix on the same row still wins, as in v2)
-  const used = new Set<string>();
-  const uniqueId = (id: string) => {
-    const stem = id || "v2fix";
-    let out = id || `${stem}-1`;
-    for (let n = 2; used.has(out); n++) out = `${stem}-${n}`;
-    used.add(out);
-    return out;
-  };
+  // the order stays, so a later fix on the same row still wins, as in v2
+  const uniqueId = uniqueIds("v2fix");
   for (const f of v2fixes) {
     const loose = withoutFile(f.legacyId);
     const hit =

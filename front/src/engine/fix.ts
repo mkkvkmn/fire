@@ -2,7 +2,7 @@
 // Fixes that match no ledger row are returned so the UI can show them.
 import type { Fix, FixPart, LedgerRow } from "./types";
 
-export interface FixResult {
+interface FixResult {
   rows: LedgerRow[];
   failed: Fix[];
 }
@@ -68,7 +68,7 @@ export function applyFixes(rows: LedgerRow[], fixes: Fix[]): FixResult {
  * the account is split). A part with an owner becomes one row for that member; a part without one
  * becomes a row per member with the member's share of the part.
  */
-export function splitRows(rows: LedgerRow[], fixId: string, parts: FixPart[]): LedgerRow[] {
+function splitRows(rows: LedgerRow[], fixId: string, parts: FixPart[]): LedgerRow[] {
   const first = rows[0]!;
   const out: LedgerRow[] = [];
   parts.forEach((part, n) => {

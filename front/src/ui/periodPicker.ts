@@ -1,30 +1,29 @@
 // Period picker for whole months: a trigger with the period name, arrows that step by the period's
-// length, and a popover with quick choices and two year panels. "range" picks from..to, "month"
-// picks one month (balances at the end of that month). Keeps its state across re-renders: the
-// owning screen calls mount() on a fresh host element after each render.
+// length, and a popover with quick choices and two year panels. Keeps its state across re-renders:
+// the owning screen calls mount() on a fresh host element after each render.
 import { addMonths, latestMonth, monthsBetween } from "../analytics/period";
 import { html, raw } from "./html";
 import { icon } from "./icons";
-import { fmt, getLang, t, type TextKey } from "./texts";
+import { fmt, getLang, plural, t, type TextKey } from "./texts";
 
-export type Quick = "month" | "prevMonth" | "12" | "ytd" | "prev" | "all";
+type Quick = "month" | "12" | "ytd" | "prev" | "all";
 
 const MON_FI = ["tammi", "helmi", "maalis", "huhti", "touko", "kesä", "heinä", "elo", "syys", "loka", "marras", "joulu"];
 const MON_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const QUICK_LABEL: Record<Quick, TextKey> = {
-  month: "quickMonth",
-  prevMonth: "quickPrevMonth",
-  "12": "quick12",
-  ytd: "quickYtd",
-  prev: "quickPrevYear",
-  all: "quickAll",
-};
+/** The quick choices, in the order shown. */
+const QUICK: [Quick, TextKey][] = [
+  ["month", "quickMonth"],
+  ["12", "quick12"],
+  ["ytd", "quickYtd"],
+  ["prev", "quickPrevYear"],
+  ["all", "quickAll"],
+];
 
 function months(): string[] {
   return getLang() === "fi" ? MON_FI : MON_EN;
 }
 
-export function monthName(month: string): string {
+function monthName(month: string): string {
   const m = Number(month.slice(5, 7));
   return `${months()[m - 1]} ${month.slice(0, 4)}`;
 }
@@ -43,9 +42,7 @@ export function periodName(from: string, to: string): string {
   return cap(`${short(m1)} ${y1} – ${short(m2)} ${y2}`);
 }
 
-export interface PickerOptions {
-  mode: "range" | "month";
-  quick: Quick[];
+interface PickerOptions {
   /** First and last month that have data; months outside are marked. */
   first: () => string;
   last: () => string;
@@ -100,8 +97,6 @@ export class PeriodPicker {
     switch (q) {
       case "month":
         return [last, last];
-      case "prevMonth":
-        return [addMonths(last, -1), addMonths(last, -1)];
       case "12":
         return [addMonths(last, -11), last];
       case "ytd":
@@ -115,9 +110,8 @@ export class PeriodPicker {
 
   private sub(): string {
     const last = this.ref();
-    if (this.opts.mode === "month") return this.to === last ? t("periodEndLatest") : t("periodEnd");
     const n = monthsBetween(this.from, this.to).length;
-    return fmt(this.to === last ? "periodMonthsLatest" : "periodMonths", { n });
+    return this.to === last ? plural(n, "periodMonthsLatestOne", "periodMonthsLatest") : plural(n, "periodMonthsOne", "periodMonths");
   }
 
   private markup(): string {
@@ -180,26 +174,24 @@ export class PeriodPicker {
     };
     const sel = this.anchor
       ? html`<b>${monthName(this.dFrom)} – …</b>${t("periodPickLast")}`
-      : this.opts.mode === "month"
-        ? html`<b>${monthName(this.dFrom)}</b>${t("periodEndOfMonth")}`
-        : html`<b>${monthName(this.dFrom)} – ${monthName(this.dTo)}</b
-            >${fmt("periodMonthsCount", { n: monthsBetween(this.dFrom, this.dTo).length })}`;
+      : html`<b>${monthName(this.dFrom)} – ${monthName(this.dTo)}</b
+          >${plural(monthsBetween(this.dFrom, this.dTo).length, "periodMonthsCountOne", "periodMonthsCount")}`;
     // one choice shows as chosen: the one picked, else the first that gives the shown months
     const same = (q: Quick) => {
       const [a, z] = this.quickRange(q);
       return a === this.dFrom && z === this.dTo && !this.anchor;
     };
-    const on = this.picked && same(this.picked) ? this.picked : (this.opts.quick.find(same) ?? null);
-    const quick = this.opts.quick
-      .map((q) => html`<button type="button" class="${q === on ? "on" : ""}" data-q="${q}">${t(QUICK_LABEL[q])}</button>`)
-      .join("");
+    const on = this.picked && same(this.picked) ? this.picked : QUICK.find(([q]) => same(q))?.[0];
+    const quick = QUICK.map(
+      ([q, label]) => html`<button type="button" class="${q === on ? "on" : ""}" data-q="${q}">${t(label)}</button>`,
+    ).join("");
     return (
       trigger +
       html`<div class="pop">
         <div class="quick">${raw(quick)}</div>
         <div class="years">${raw(panel(this.year, "l") + panel(this.year + 1, "r"))}</div>
         <div class="foot">
-          <div class="sel">${this.opts.mode === "month" ? t("periodChosenMonth") : t("periodChosen")}${raw(sel)}</div>
+          <div class="sel">${t("periodChosen")}${raw(sel)}</div>
           <button type="button" class="ghost" data-p="cancel">${t("cancel")}</button>
           <button type="button" class="primary" data-p="apply">${t("periodApply")}</button>
         </div>
@@ -229,7 +221,7 @@ export class PeriodPicker {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
     if (!b || b.disabled) return;
     e.stopPropagation();
-    const n = this.opts.mode === "month" ? 1 : monthsBetween(this.from, this.to).length;
+    const n = monthsBetween(this.from, this.to).length;
     switch (b.dataset.p) {
       case "toggle":
         return this.setOpen(!this.open);
@@ -260,9 +252,7 @@ export class PeriodPicker {
     }
     const k = b.dataset.m;
     if (k) {
-      if (this.opts.mode === "month") {
-        this.dFrom = this.dTo = k;
-      } else if (!this.anchor) {
+      if (!this.anchor) {
         this.anchor = k;
         this.dFrom = this.dTo = k;
       } else {

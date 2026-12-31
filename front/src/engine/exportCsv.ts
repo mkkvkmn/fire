@@ -2,7 +2,7 @@
 // Numbers and booleans are written as pandas wrote them; text cells never start like a formula.
 import type { LedgerRow } from "./types";
 
-export const FINAL_DATA_HEADER = [
+const FINAL_DATA_HEADER = [
   "date",
   "account",
   "description",
@@ -38,11 +38,12 @@ export function csvField(v: string): string {
 }
 
 /**
- * A text cell made safe for spreadsheets: one that starts like a formula (=, +, -, @, tab or CR) gets
- * a leading ', so Excel and the like show it as text and never run it. Numbers are not passed here.
+ * A text cell made safe for spreadsheets: one that starts like a formula (=, +, -, @, tab or a line
+ * break) gets a leading ', so Excel and the like show it as text and never run it. So does a part of
+ * the text after a separator: a Finnish Excel splits the lines at every ;. Numbers are not passed here.
  */
 export function textCell(v: string): string {
-  return /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return v.replace(/[;\t\r\n](?=["\s]*[=+\-@])|^(?=[=+\-@\t\r\n])/g, "$&'");
 }
 
 /** The ledger as final_data.csv text. The id column carries the v3 row id. */
@@ -66,7 +67,7 @@ export function ledgerToCsv(rows: LedgerRow[]): string {
         pyNumber(r.amount),
         textCell(r.owner),
         r.split ? "True" : "False",
-        r.rowId,
+        textCell(r.rowId),
       ]
         .map(csvField)
         .join(","),

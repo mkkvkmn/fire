@@ -3,7 +3,7 @@
 // Asetukset > Luokat keeps them locked (project/categories.ts); their texts are in ui/reserved.ts.
 import type { CategoryPath } from "./categories";
 
-export type ReservedLevel = "class" | "category" | "subCategory";
+type ReservedLevel = "class" | "category" | "subCategory";
 
 export interface Reserved {
   name: string;

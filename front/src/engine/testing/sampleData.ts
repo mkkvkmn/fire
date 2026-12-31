@@ -2,6 +2,7 @@
 // the Python v2 pipeline does. Node only; never imported by the app.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { storedIds } from "../ids";
 import { fixesFromV2Csv, mapFixesToTxIds, profileFromV2Yaml, rulesFromV2Csv, splitsFromV2Csv, targetsFromV2Csv } from "../legacy/v2";
 import { processRows, type PipelineResult } from "../pipeline";
 import { nordnetPortfolio } from "../preprocessors/nordnet_portfolio";
@@ -56,12 +57,9 @@ export function sampleFiles(): SampleFile[] {
 }
 
 export function sampleSourceRows(): SourceRow[] {
-  const existing = new Map<string, number>();
-  return sampleFiles().flatMap((f) => {
-    const res = readSourceRows(f.fileName, f.table, f.profile, existing);
-    for (const r of res.rows) existing.set(r.contentHash, Math.max(existing.get(r.contentHash) ?? 0, r.occurrence));
-    return res.rows;
-  });
+  const rows: SourceRow[] = [];
+  for (const f of sampleFiles()) rows.push(...readSourceRows(f.fileName, f.table, f.profile, storedIds(rows)).rows);
+  return rows;
 }
 
 /** The raw sample input as the browser bundle provides it. */

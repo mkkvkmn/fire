@@ -1,8 +1,9 @@
-// Settings screen: editors for rules, splits, fixes, targets, owners, profiles and user scripts.
+// Settings screen: editors for rules, splits, fixes, targets, owners and profiles, and the list of
+// built-in preprocessors.
 // Edits are a draft; "Preview changes" shows what the open months would get, then "Save" applies.
 // Locked months never change here.
 import { ask, askFields, askText } from "../ui/dialog";
-import { classTagLabel } from "../ui/classification";
+import { classification, classTag, classTagLabel } from "../ui/classification";
 import {
   AMOUNT_MATCH,
   CLASSES,
@@ -16,7 +17,7 @@ import {
   parseNumber,
   TABS,
   validate,
-  withRenames,
+  toSettings,
   type Col,
   type Draft,
   type Item,
@@ -44,6 +45,7 @@ import {
 import type { Project } from "../storage/project";
 import { renderDiff } from "../ui/diffView";
 import { formatCount, formatDate, formatInput, formatMoney, formatPercent } from "../ui/format";
+import { runBusy } from "../ui/busy";
 import { bindCombos, combo, type ComboOption } from "../ui/combo";
 import { categoryOptions } from "../ui/reserved";
 import { RESERVED_PATHS, reservedNode } from "../engine/reserved";
@@ -66,7 +68,7 @@ import { categoryTree, inUseBody, migrationStep, useMessage } from "./settings/c
 import { showToast } from "../ui/toast";
 import { dateField, parseDateField } from "../ui/dateField";
 import { drawer } from "../ui/drawer";
-import { html, raw } from "../ui/html";
+import { html, option, raw } from "../ui/html";
 import { icon } from "../ui/icons";
 import { periodName } from "../ui/periodPicker";
 import { PRE_WHAT } from "../ui/preprocessors";
@@ -94,6 +96,11 @@ interface Group {
   help?: TextKey;
   keys: string[];
   stack?: boolean;
+}
+
+/** What a rule or a target sets, as in Tapahtumat; one for a whole class has no category to show. */
+function ruleClass(x: { class: string; category: string; subCategory: string }): string {
+  return x.category || x.subCategory ? classification(x.class, x.category, x.subCategory) : classTag(x.class);
 }
 
 export class SettingsScreen {
@@ -209,7 +216,6 @@ export class SettingsScreen {
       targets: p.getTargets(),
       defaultOwner: p.getSettings().defaultOwner,
       accountOwners: { ...p.getSettings().accountOwners },
-      renames: {},
     };
   }
 
@@ -218,8 +224,8 @@ export class SettingsScreen {
     const p = this.project;
     if (!p || !this.draft) return false;
     const stored = this.load(p);
-    const a = withRenames(this.draft);
-    const b = withRenames(stored);
+    const a = toSettings(this.draft);
+    const b = toSettings(stored);
     return JSON.stringify(a) !== JSON.stringify(b);
   }
 
@@ -230,8 +236,8 @@ export class SettingsScreen {
   private pageDirty(): boolean {
     const p = this.project;
     if (!p || !this.editSnap) return this.dirty();
-    const before = withRenames(JSON.parse(this.editSnap.restore) as Draft);
-    return JSON.stringify(before) !== JSON.stringify(withRenames(this.load(p)));
+    const before = toSettings(JSON.parse(this.editSnap.restore) as Draft);
+    return JSON.stringify(before) !== JSON.stringify(toSettings(this.load(p)));
   }
 
   /**
@@ -467,20 +473,12 @@ export class SettingsScreen {
   }
 
   /**
-   * The choices for the item being edited: accounts and owners in use; from the category list, the
-   * categories of the item's class and the subcategories of its category.
+   * The choices for the item being edited: owners in use; from the category list, the categories of
+   * the item's class and the subcategories of its category.
    */
   private choices(key: string, el: HTMLInputElement): (string | ComboOption)[] {
     const p = this.project;
     if (!p || el.dataset.i === undefined || !(this.tab in COLS)) return [];
-    if (key === "account")
-      return [
-        ...new Set(
-          this.sourceRows(p)
-            .map((r) => r.fields.account)
-            .filter(Boolean),
-        ),
-      ].sort();
     const item = this.listOf(this.tab as ListTab)[Number(el.dataset.i)];
     // the item being edited holds what is typed right now: leave it out, or a new value would look
     // like an existing one and "+ Lisää uusi" would never show
@@ -525,12 +523,10 @@ export class SettingsScreen {
     const attrs = html`data-i="${i}" data-k="${c.key}" aria-label="${t(c.label)}"`;
     if (c.kind === "class" || c.kind === "amountMatch") {
       const choices = c.kind === "class" ? CLASSES : AMOUNT_MATCH;
-      const empty = c.kind === "class" ? html`<option value="" ${raw(text === "" ? "selected" : "")}>-</option>` : "";
+      const empty = c.kind === "class" ? option("", "-", text === "") : "";
       const required = c.kind === "class" && !c.optional ? "required" : "";
       return html`<select ${raw(attrs)} ${raw(required)}>
-        ${raw(empty)}${raw(
-          choices.map(([val, label]) => html`<option value="${val}" ${raw(val === text ? "selected" : "")}>${t(label)}</option>`).join(""),
-        )}
+        ${raw(empty)}${raw(choices.map(([val, label]) => option(val, t(label), val === text)).join(""))}
       </select>`;
     }
     if (c.list) return combo(c.key, text, { label: t(c.label), placeholder, attrs: html`data-i="${i}" data-k="${c.key}"` });
@@ -678,12 +674,12 @@ export class SettingsScreen {
       this.render();
       return;
     }
-    const draft = withRenames(d);
+    const draft = toSettings(d);
     // a rule made or edited from another page: other unsaved edits go with it, so say so (as Poista
     // does). The draft as it was when the editor opened holds those other edits, and only them.
     if (this.returnTo && this.editSnap) {
       const before = JSON.parse(this.editSnap.restore) as Draft;
-      const others = JSON.stringify(withRenames(before)) !== JSON.stringify(withRenames(this.load(p)));
+      const others = JSON.stringify(toSettings(before)) !== JSON.stringify(toSettings(this.load(p)));
       if (others) {
         void ask(t("confirmSaveRule"), { ok: t("save"), note: t("confirmDeleteOthers") }).then((yes) => {
           if (yes) this.commitEditor(draft);
@@ -701,16 +697,10 @@ export class SettingsScreen {
    * Saves the draft and closes the editor. The save categorises every row again and blocks the page
    * for a moment in a large project, so Tallenna shows the spinner first (as the v2 move's button does).
    */
-  private commitEditor(draft: ReturnType<typeof withRenames>): void {
+  private commitEditor(draft: ReturnType<typeof toSettings>): void {
     if (this.saving) return;
     this.saving = true;
-    const save = this.root.querySelector<HTMLButtonElement>(".drawer-foot button.primary");
-    if (save) {
-      save.disabled = true;
-      save.setAttribute("aria-busy", "true");
-      save.insertAdjacentHTML("afterbegin", '<span class="spinner" aria-hidden="true"></span>');
-    }
-    const run = () => {
+    runBusy(this.root.querySelector<HTMLButtonElement>(".drawer-foot button.primary"), () => {
       this.saving = false;
       const at = this.openEdit.rules;
       const rule = at === undefined ? undefined : this.draft?.rules[at];
@@ -721,9 +711,7 @@ export class SettingsScreen {
       this.session.change((proj) => saveDraft(proj, draft));
       if (rule && onSaved) onSaved(rule);
       this.goBack(back);
-    };
-    // let the spinner paint before the save blocks the page
-    setTimeout(run, 30);
+    });
   }
 
   /** The line cells of the list shown now, by item: to redraw a line while its item is edited. */
@@ -966,10 +954,9 @@ export class SettingsScreen {
           ],
           cells: (i) => {
             const r = d.rules[i]!;
-            const cls = [r.class, r.category, r.subCategory].filter(Boolean).join(" › ");
             return html`<td class="muted small">${r.id}</td>
               <td class="rule-when">${raw(this.ruleWhen(r))}</td>
-              <td class="rule-then">${raw(cls ? html`${cls}` : html`<span class="bad-text">${t("ruleNoClass")}</span>`)}</td>
+              <td class="rule-then">${raw(r.class ? ruleClass(r) : html`<span class="bad-text">${t("ruleNoClass")}</span>`)}</td>
               <td class="num">${raw(this.ruleCount(i))}</td>`;
           },
           edit: (i) => {
@@ -1025,12 +1012,7 @@ export class SettingsScreen {
    * instead (last match wins), each with the number of the rule that does.
    */
   private ruleRows(rule: Rule, rules: Rule[], rows: SourceRow[]): string {
-    let compiled;
-    try {
-      compiled = compileRules(rules);
-    } catch (e) {
-      return html`<p class="bad-text">${e instanceof Error ? e.message : String(e)}</p>`;
-    }
+    const compiled = compileRules(rules);
     const idx = rules.findIndex((r) => r.id === rule.id);
     const own = compiled[idx]!;
     const wins: SourceRow[] = [];
@@ -1038,12 +1020,10 @@ export class SettingsScreen {
     // rows of the Luokittelu groups waiting for a class (a rule made there): listed first, on their own
     const waiting: SourceRow[] = [];
     for (const row of rows) {
-      if (row.fields.amount === null) continue;
-      const input = { account: row.fields.account, description: row.fields.description, info: row.fields.info, amount: row.fields.amount };
-      if (!ruleMatches(own, input)) continue;
+      if (!ruleMatches(own, row.fields)) continue;
       let by = -1;
       for (let j = compiled.length - 1; j > idx; j--)
-        if (ruleMatches(compiled[j]!, input)) {
+        if (ruleMatches(compiled[j]!, row.fields)) {
           by = j;
           break;
         }
@@ -1123,24 +1103,12 @@ export class SettingsScreen {
   /** Luokittelu's waiting rows and groups now, and how many of them are left without a class with this rule. */
   private waitingNote(rule: Rule): string {
     const groups = this.origin.waiting ?? [];
-    let own: ReturnType<typeof compileRules>[number] | null;
-    try {
-      own = compileRules([rule])[0]!;
-    } catch {
-      own = null;
-    }
+    const own = compileRules([rule])[0]!;
     let rows = 0;
     let left = 0;
     let leftGroups = 0;
     for (const g of groups) {
-      let gLeft = 0;
-      for (const { fields: f } of g.rows) {
-        const hit =
-          own !== null &&
-          f.amount !== null &&
-          ruleMatches(own, { account: f.account, description: f.description, info: f.info, amount: f.amount });
-        if (!hit) gLeft++;
-      }
+      const gLeft = g.rows.filter((r) => !ruleMatches(own, r.fields)).length;
       rows += g.rows.length;
       left += gLeft;
       if (gLeft > 0) leftGroups++;
@@ -1154,7 +1122,7 @@ export class SettingsScreen {
   /** How many rows each section of the open rule's matches shows ("Näytä lisää" adds more). */
   private hitLimit = { waiting: HIT_ROWS, wins: HIT_ROWS, lost: HIT_ROWS };
 
-  /** Fills the match column: rows the rule decides / rows it matches, or the regex error. */
+  /** The newest count of the match column: an older one still running stops (updateRuleCounts). */
   private countRun = 0;
 
   /**
@@ -1170,15 +1138,9 @@ export class SettingsScreen {
     const note = this.root.querySelector("[data-rule-waiting]");
     const open = this.openEdit.rules === undefined ? undefined : d.rules[this.openEdit.rules];
     if (note && open) note.innerHTML = this.waitingNote(open);
-    const rows = this.matchRows(p).filter((r) => r.fields.amount !== null);
+    const rows = this.matchRows(p);
     const ids = d.rules.map((r) => r.id);
-    const compiled = d.rules.map((r) => {
-      try {
-        return compileRules([r])[0]!;
-      } catch (e) {
-        return e instanceof Error ? e.message : String(e);
-      }
-    });
+    const compiled = compileRules(d.rules);
     const matches = new Array<number>(d.rules.length).fill(0);
     const wins = new Array<number>(d.rules.length).fill(0);
     let at = 0;
@@ -1186,16 +1148,10 @@ export class SettingsScreen {
       if (run !== this.countRun) return;
       const end = Math.min(rows.length, at + 400);
       for (; at < end; at++) {
-        const row = rows[at]!;
-        const input = {
-          account: row.fields.account,
-          description: row.fields.description,
-          info: row.fields.info,
-          amount: row.fields.amount ?? 0,
-        };
+        const { fields } = rows[at]!;
         let last = -1;
         compiled.forEach((c, i) => {
-          if (typeof c !== "string" && ruleMatches(c, input)) {
+          if (ruleMatches(c, fields)) {
             matches[i]!++;
             last = i;
           }
@@ -1203,26 +1159,20 @@ export class SettingsScreen {
         if (last >= 0) wins[last]!++;
       }
       if (at < rows.length) setTimeout(slice, 0);
-      else this.showRuleCounts(ids, compiled, matches, wins);
+      else this.showRuleCounts(ids, matches, wins);
     };
     slice();
   }
 
   /** Fills the counts, by rule id: a rule moved or deleted meanwhile keeps its own count, not its old place's. */
-  private showRuleCounts(
-    ids: string[],
-    compiled: (ReturnType<typeof compileRules>[number] | string)[],
-    matches: number[],
-    wins: number[],
-  ): void {
+  private showRuleCounts(ids: string[], matches: number[], wins: number[]): void {
     this.ruleCountText = new Map(
-      compiled.map((c, i) => {
-        if (typeof c === "string") return [ids[i]!, { text: t("invalidRegex"), title: c, cls: "bad-text" }];
+      ids.map((id, i) => {
         // voimassa / osumat: the rows where this rule stays in force, then every row it hits
         const w = wins[i] ?? 0;
         const n = matches[i] ?? 0;
         return [
-          ids[i]!,
+          id,
           {
             text: `${formatCount(w)} / ${formatCount(n)}`,
             title: n === 0 ? t("matchesNoneTitle") : fmt("matchesTitle", { w: formatCount(w), n: formatCount(n) }),
@@ -1293,7 +1243,7 @@ export class SettingsScreen {
           <td class="small">${when}</td>
           <td>${x.owner}</td>
           <td class="num">${Number.isFinite(x.monthlyAmount) ? formatMoney(x.monthlyAmount) : ""}</td>
-          <td class="small">${[x.class, x.category, x.subCategory].filter(Boolean).join(" › ")}</td>
+          <td>${raw(x.class ? ruleClass(x) : "")}</td>
           <td class="num">${raw(count)}</td>`;
       },
       edit: (i) => ({
@@ -1525,7 +1475,7 @@ export class SettingsScreen {
             <button
               type="button"
               class="sm ghost icon-only"
-              data-act="delAcct"
+              data-act="del"
               data-acc="${a}"
               aria-label="${t("remove")}"
               ${raw(used ? html`disabled title="${t("acctInUse")}"` : html`title="${t("remove")}"`)}
@@ -1577,11 +1527,7 @@ export class SettingsScreen {
             <label class="field"
               ><span>${t("acctOwner")}</span>
               <select data-owner-acc="${a}">
-                ${raw(
-                  [...new Set([cur, ...ms].filter(Boolean))]
-                    .map((m) => html`<option value="${m}" ${raw(m === cur ? "selected" : "")}>${m}</option>`)
-                    .join(""),
-                )}
+                ${raw([...new Set([cur, ...ms].filter(Boolean))].map((m) => option(m, m, m === cur)).join(""))}
               </select>
             </label>
           </div>
@@ -1730,7 +1676,7 @@ export class SettingsScreen {
       const classes = [...new Set([...CLASSES.map(([c]) => c), ...list.map((e) => e.class)])];
       const body = html`<label class="field"
           >${t("fieldClass")}<select name="class">
-            ${raw(classes.map((c) => html`<option value="${c}">${classTagLabel(c)}</option>`).join(""))}
+            ${raw(classes.map((c) => option(c, classTagLabel(c))).join(""))}
           </select></label
         >
         <label class="field"
@@ -1916,7 +1862,7 @@ export class SettingsScreen {
     const body = html`<p>${fmt("profileMoveAsk", { name: from.name, files: plural(n, "nFilesOne", "nFiles") })}</p>
       <label class="field"
         >${t("profileMoveTo")}<select name="to">
-          ${raw(others.map((x) => html`<option value="${x.id}" ${raw(x.id === first ? "selected" : "")}>${x.name}</option>`).join(""))}
+          ${raw(others.map((x) => option(x.id, x.name, x.id === first)).join(""))}
         </select></label
       >
       <p class="small" data-move-result></p>`;
@@ -1999,7 +1945,7 @@ export class SettingsScreen {
     const without = (d: Draft) => {
       const x = JSON.parse(JSON.stringify(d)) as Draft;
       remove(x);
-      return JSON.stringify(withRenames(x));
+      return JSON.stringify(toSettings(x));
     };
     const others = !!this.project && !!this.draft && without(this.draft) !== without(this.load(this.project));
     void ask(t("confirmDeleteItem"), { danger: true, ok: t("remove"), ...(others ? { note: t("confirmDeleteOthers") } : {}) }).then(
@@ -2016,7 +1962,7 @@ export class SettingsScreen {
           } else this.session.showError(err);
           return;
         }
-        const draft = withRenames(next);
+        const draft = toSettings(next);
         const back = this.closeEditor();
         this.draft = null;
         this.preview = null;
@@ -2113,16 +2059,6 @@ export class SettingsScreen {
       if (box && this.project) box.innerHTML = this.fixResults(this.sourceRows(this.project));
       return;
     }
-    if (el.dataset.defaultOwner !== undefined) {
-      d.defaultOwner = el.value;
-      this.edited();
-      return;
-    }
-    if (el.dataset.rename !== undefined) {
-      d.renames[el.dataset.rename] = el.value;
-      this.edited();
-      return;
-    }
     const tab = this.tab;
     if (el.dataset.i === undefined || el.dataset.k === undefined || !(tab in COLS)) return;
     const col = COLS[tab as ListTab].find((c) => c.key === el.dataset.k);
@@ -2130,7 +2066,6 @@ export class SettingsScreen {
     if (!col || !item) return;
     const value = col.kind === "text" ? el.value : col.kind === "date" ? (parseDateField(el.value) ?? el.value.trim()) : el.value.trim();
     if (col.optional && value.trim() === "") delete item[col.key];
-    else if (el.dataset.pct !== undefined) item[col.key] = parseNumber(value) / 100;
     else item[col.key] = col.kind === "number" ? parseNumber(value) : value;
     this.edited();
     this.refreshLine(Number(el.dataset.i));
@@ -2184,6 +2119,7 @@ export class SettingsScreen {
       case "del":
         // Poista, in the editor or on a line: one way, asked first and saved at once
         if (this.tab === "splits") {
+          // an account without transactions only: the button of any other is disabled
           const acc = btn.dataset.acc ?? "";
           this.deleteItem((x) => {
             delete x.accountOwners[acc];
@@ -2199,15 +2135,6 @@ export class SettingsScreen {
         for (const j of group) d.splits.splice(j, 1);
         this.preview = null;
         this.render();
-        break;
-      }
-      case "delAcct": {
-        // only an account without transactions (its trash is disabled otherwise); as every Poista
-        const acc = btn.dataset.acc ?? "";
-        this.deleteItem((x) => {
-          delete x.accountOwners[acc];
-          x.splits = x.splits.filter((s) => s.account !== acc);
-        });
         break;
       }
       case "openAcct": {
@@ -2317,7 +2244,7 @@ export class SettingsScreen {
           this.session.showError(err);
           return;
         }
-        this.preview = previewDraft(p, withRenames(d));
+        this.preview = previewDraft(p, toSettings(d));
         if (this.session.state.error) this.session.showError("");
         const box = this.root.querySelector("[data-preview]");
         if (box) box.innerHTML = this.previewBox();
@@ -2343,7 +2270,7 @@ export class SettingsScreen {
           this.session.showError(err);
           return;
         }
-        const draft = withRenames(d);
+        const draft = toSettings(d);
         this.draft = null;
         this.preview = null;
         this.session.change((proj) => saveDraft(proj, draft));
@@ -2369,7 +2296,7 @@ export class SettingsScreen {
 }
 
 /** What an empty Asetukset list says: the thing it holds, and the button that adds one. */
-export function emptyListText(tab: ListTab): string {
+function emptyListText(tab: ListTab): string {
   switch (tab) {
     case "rules":
       return fmt("emptyRules", { b: t("addRule") });
@@ -2377,7 +2304,5 @@ export function emptyListText(tab: ListTab): string {
       return fmt("emptyTargets", { b: t("addTarget") });
     case "fixes":
       return t("emptyFixes");
-    case "splits":
-      return t("emptySplits");
   }
 }

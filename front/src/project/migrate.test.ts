@@ -173,6 +173,20 @@ describe("v2 migration", () => {
     expect(r.parity?.differences).toEqual([]);
   });
 
+  it("says which split and target lines it left out, and takes two rules with one id", () => {
+    const add = (file: string, line: string) => (f: PickedFile) =>
+      f.path.endsWith(file) ? { ...f, bytes: new TextEncoder().encode(`${new TextDecoder().decode(f.bytes).trimEnd()}\n${line}\n`) } : f;
+    const files = pick(["config", "data"])
+      .map(add("data_processing/splits.csv", "2023-01-01,2023-13-31,op-yhteinen,0.5,x"))
+      .map(add("data_processing/targets.csv", "food,2023-02-31,2023-12-31,x,-5,menot,,"))
+      .map(add("data_processing/categories.csv", "1,,no such shop,,any,menot,x,"));
+    const p = Project.create(SQL);
+    const r = migrateV2(p, findV2Files(files), { projectName: "v2", defaultOwner: "mkk", useTargets: true, useNordnet: true });
+    expect(r.unread.map((l) => l.split(",")[0])).toEqual(["splits.csv: 2023-01-01", "targets.csv: food"]);
+    expect(p.getRules().at(-1)!.id).toBe("1-2");
+    expect(r.parity?.differences).toEqual([]);
+  });
+
   it("finds two v2 copies in one pick and keeps only the chosen one", () => {
     const one = pick(["config", "data"]);
     const copy = one.map((f) => ({ ...f, path: `backup/${f.path}` }));

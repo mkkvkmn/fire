@@ -46,8 +46,11 @@ jobs:
       - name: Gate - typecheck, lint and tests
         run: npm run check
 
-      - name: Gate - no high or critical advisories
+      - name: Gate - no high or critical advisories in the app
         run: npm audit --audit-level=high
+
+      - name: Gate - no high or critical advisories in the lint tools
+        run: npm audit --audit-level=high --prefix front/lint
 
       - name: Gate - build and check the output (policy present, no inline code, no external references)
         run: npm run build

@@ -158,6 +158,54 @@ describe("the flow chart narrowed to one line of the table", () => {
   });
 });
 
+describe("the Spending table with a category open", () => {
+  it("reads each row a few times, however many payees the category has", () => {
+    let reads = 0;
+    const base = runSample().ledger.find((r) => r.rowType === "Actual")!;
+    const row = (i: number): LedgerRow => ({
+      ...base,
+      month: `2024-${String((i % 12) + 1).padStart(2, "0")}`,
+      category: "ruoka",
+      subCategory: "",
+      description: `Kauppa ${i}`,
+      get class() {
+        reads++;
+        return "menot";
+      },
+    });
+    const model = new Model(Array.from({ length: 1000 }, (_, i) => row(i)));
+    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify({ main: "flows", flowTab: "menot" }), setItem: () => undefined });
+    vi.stubGlobal("document", { addEventListener: () => undefined });
+    const root = { innerHTML: "", addEventListener: () => undefined, querySelector: () => null, querySelectorAll: () => [] };
+    const year = { from: "2024-01", to: "2024-12" };
+    const state = {
+      filters: { owner: "", preset: "custom", custom: year, vs: "prevYear" },
+      model: () => model,
+      period: () => year,
+      targetModel: () => null,
+      owners: () => [],
+    };
+    const screen = new OverviewScreen(root as unknown as HTMLElement, state as unknown as ReportState);
+    (screen as unknown as { open: Set<string> }).open.add("menot/ruoka");
+    screen.render();
+    expect(root.innerHTML.match(/<tr class="sub/g)).toHaveLength(1000);
+    expect(reads).toBeLessThan(200 * 1000);
+  });
+});
+
+describe("the picked targets", () => {
+  it("leave the browser when the project closes or another opens; the rest of the view stays", () => {
+    const store = new Map([["fire.overviewView", JSON.stringify({ main: "wealth", goals: ["Talo"] })]]);
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+    vi.stubGlobal("document", { addEventListener: () => undefined });
+    const root = { innerHTML: "", addEventListener: () => undefined, querySelector: () => null, querySelectorAll: () => [] };
+    const screen = new OverviewScreen(root as unknown as HTMLElement, {} as unknown as ReportState);
+    screen.projectChanged();
+    expect(store.get("fire.overviewView")).not.toContain("Talo");
+    expect(JSON.parse(store.get("fire.overviewView")!)).toMatchObject({ main: "wealth", goals: [] });
+  });
+});
+
 describe("fireWithDefaults", () => {
   it("reads a good settings object as it is", () => {
     expect(fireWithDefaults({ spend: 3000, invest: 800, ret: 6, tax: 20, rate: 3.5 })).toEqual({

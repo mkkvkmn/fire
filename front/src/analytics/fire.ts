@@ -4,7 +4,7 @@
 // inflation). Pure.
 import { addMonths } from "./period";
 
-export interface FireInputs {
+interface FireInputs {
   /** Spending per month in euros. */
   spendMonthly: number;
   /** Extra investment per month in euros. */
@@ -21,13 +21,13 @@ export interface FireInputs {
   startMonth: string;
 }
 
-export interface FireYear {
+interface FireYear {
   year: number;
   /** Investments at the end of the year (projected). */
   value: number;
 }
 
-export interface FireResult {
+interface FireResult {
   /** Investments needed: yearly spending / (1 - tax) / withdrawal rate. */
   target: number;
   /** Months from startMonth until the target is reached; null when it is never reached in 100 years. */
@@ -44,7 +44,7 @@ export interface FireResult {
 const MAX_MONTHS = 1200;
 
 /** The rate the "4 % rule" is named after. */
-export const DEFAULT_WITHDRAW_RATE = 0.04;
+const DEFAULT_WITHDRAW_RATE = 0.04;
 
 /** How many times a year's withdrawals the investments must be: 25 at 4 %. A rate under 0.1 % counts as 0.1 %. */
 export function fireMultiple(withdrawRate = DEFAULT_WITHDRAW_RATE): number {

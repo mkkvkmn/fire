@@ -9,13 +9,14 @@ import { makeDefaultMember, members, previewRecalc, recalcOpen, renameMember, se
 import { canSaveInPlace, projectFileName } from "../storage/projectFile";
 import { renderReview } from "../ui/diffView";
 import { formatCount, formatDate } from "../ui/format";
-import { html, raw } from "../ui/html";
+import { html, option, raw } from "../ui/html";
 import { icon } from "../ui/icons";
 import { footer } from "../ui/shell";
+import { RECENT_FILES } from "../ui/showMore";
 import { fmt, getLang, locale, plural, t } from "../ui/texts";
 
-/** A month in words, in full: "Joulukuu 2026". */
-function monthName(month: string): string {
+/** A month in words, in full: "Joulukuu 2026" (the period picker writes "joulu 2026"). */
+function fullMonth(month: string): string {
   const name = new Intl.DateTimeFormat(locale(), { month: "long" }).format(
     new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1),
   );
@@ -27,13 +28,10 @@ const lower = (name: string) => (getLang() === "fi" ? name.toLowerCase() : name)
 
 /** Months a..b in words: "Syyskuu \u2013 joulukuu 2026", "Joulukuu 2024 \u2013 marraskuu 2026", or one month alone. */
 function monthSpan(a: string, b: string): string {
-  if (a === b) return monthName(a);
-  const start = a.slice(0, 4) === b.slice(0, 4) ? (monthName(a).split(" ")[0] ?? "") : monthName(a);
-  return `${start} \u2013 ${lower(monthName(b))}`;
+  if (a === b) return fullMonth(a);
+  const start = a.slice(0, 4) === b.slice(0, 4) ? (fullMonth(a).split(" ")[0] ?? "") : fullMonth(a);
+  return `${start} \u2013 ${lower(fullMonth(b))}`;
 }
-
-/** Files listed before "Näytä kaikki", newest first (as on Tuonti › Tiedostot). */
-const RECENT_FILES = 10;
 
 export class ProjectScreen {
   private showInfo = false;
@@ -327,12 +325,11 @@ export class ProjectScreen {
     const lockedMonths = locked ? monthsBetween(lockedFrom, locked).reverse() : [];
     const panel = this.lockPanel?.kind === "recalc" && this.lockPanel.revision !== this.session.state.revision ? null : this.lockPanel;
     const notes = [
-      openFrom <= now ? fmt("lockFromDate", { m: monthName(now).split(" ")[0] ?? "", d: formatDate(`${addMonths(now, 1)}-01`) }) : "",
+      openFrom <= now ? fmt("lockFromDate", { m: fullMonth(now).split(" ")[0] ?? "", d: formatDate(`${addMonths(now, 1)}-01`) }) : "",
     ].filter(Boolean);
     const button = (a: string, text: string, on: boolean) =>
       html`<button type="button" class="${on ? "on" : ""}" aria-expanded="${on ? "true" : "false"}" data-a="${a}">${text}</button>`;
-    const options = (months: string[], picked: string) =>
-      months.map((m) => html`<option value="${m}" ${m === picked ? "selected" : ""}>${monthName(m)}</option>`).join("");
+    const options = (months: string[], picked: string) => months.map((m) => option(m, fullMonth(m), m === picked)).join("");
 
     let openPanel = "";
     if (panel?.kind === "open") {
@@ -342,7 +339,7 @@ export class ProjectScreen {
         </label>`;
       openPanel = html`<div class="confirm-box">
         <h3>${t("lockOpenWhich")}</h3>
-        ${raw(radio("last", html`<span>${fmt("lockOpenLast", { m: lower(monthName(locked)) })}</span>`))}
+        ${raw(radio("last", html`<span>${fmt("lockOpenLast", { m: lower(fullMonth(locked)) })}</span>`))}
         ${raw(
           lockedMonths.length > 1
             ? radio(
@@ -399,7 +396,7 @@ export class ProjectScreen {
         ${raw(icon("unlock"))}
         <div>
           <span class="small lock-open-label">${t("lockStateOpen")}</span>
-          <b>${openFrom <= openTo ? monthSpan(openFrom, openTo) : fmt("lockOpenFromOn", { m: monthName(openFrom) })}</b>
+          <b>${openFrom <= openTo ? monthSpan(openFrom, openTo) : fmt("lockOpenFromOn", { m: fullMonth(openFrom) })}</b>
           ${raw(notes.map((n) => html`<span class="small muted">${n}</span>`).join(""))}
         </div>
         <div class="actions">

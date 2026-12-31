@@ -1,9 +1,11 @@
 // The file profile editor's column roles, profile list, save order and date examples (no DOM).
 import type { SqlJsStatic } from "sql.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as XLSX from "xlsx";
 import type { Project } from "../../storage/project";
 import { fmt, plural, setLang, t } from "../../ui/texts";
 import { MAX_FILE_BYTES } from "../../engine/limits";
+import { parseAmount } from "../../engine/amounts";
 import { PRESETS } from "../../engine/presets";
 import { defaultProfile } from "../../engine/profiles";
 import type { SourceProfile } from "../../engine/types";
@@ -364,6 +366,11 @@ describe("profile editor", () => {
       ed.setField("name", "other");
       ed.setField("filePattern", "");
       expect(ed.fieldProblem()).toEqual({ field: "filePattern", text: t("needProfilePattern") });
+      // a pattern that could block the page; a stored one is not asked again
+      ed.setField("filePattern", "(a+)+$");
+      expect(ed.fieldProblem()).toEqual({ field: "filePattern", text: fmt("slowPattern", { e: "(a+)+$" }) });
+      p.setProfiles([{ ...bank, filePattern: "(\\w+-?)+" }, card]);
+      expect(new ProfileEditor(p, "bank.csv", FILE, "bank", true).fieldProblem()).toBeNull();
       // Save stays enabled: pressing it shows the field
       expect(ed.problem()).toBe("");
       p.setProfiles([bank, { ...card, name: "bank" }]);
@@ -410,6 +417,145 @@ describe("profile editor", () => {
     ed.reload();
     // one column only: the separator is the likely cause
     expect(ed.readingResult()).toContain("bad-text");
+  });
+
+  describe("a guessed thousands separator", () => {
+    // sheet A has amounts as text, sheet B as numbers
+    const book = () => {
+      const wb = XLSX.utils.book_new();
+      const sheet = (...amounts: (string | number)[]) =>
+        XLSX.utils.aoa_to_sheet([["Päivä", "Summa", "Saaja", "Kulu"], ...amounts.map((a) => ["1.2.2024", a, "Prisma", 12.5])]);
+      XLSX.utils.book_append_sheet(wb, sheet("1.234,56", "-5,00"), "A");
+      XLSX.utils.book_append_sheet(wb, sheet(12.5, 1234.75), "B");
+      return new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+    };
+    const open = () => new ProfileEditor(project, "bank.xlsx", book(), "");
+    const pickSheet = (ed: ProfileEditor, sheet: string) => {
+      ed.setField("sheet", sheet);
+      ed.reload();
+    };
+
+    it("does not stay when another sheet is read, with or without a new guess", () => {
+      const ed = open();
+      expect(ed.draft).toMatchObject({ decimalSeparator: ",", thousandsSeparator: "." });
+      pickSheet(ed, "B");
+      expect(ed.draft.thousandsSeparator).toBe("");
+      expect(parseAmount("12.5", ed.draft)).toBe(12.5);
+      ed.guess();
+      expect(ed.draft).toMatchObject({ decimalSeparator: ".", thousandsSeparator: "" });
+      expect(ed.problem()).toBe("");
+      pickSheet(ed, "A");
+      ed.guess();
+      expect(ed.draft).toMatchObject({ decimalSeparator: ",", thousandsSeparator: "." });
+    });
+
+    it("does not stay when another column is the amount", () => {
+      const ed = open();
+      ed.setRole("Kulu", "amount");
+      expect(ed.draft.thousandsSeparator).toBe("");
+      ed.setRole("Summa", "amount");
+      expect(ed.draft.thousandsSeparator).toBe(".");
+    });
+
+    it("comes back when the reading settings are cancelled, and is still a guess", () => {
+      const ed = open();
+      ed.openReading();
+      ed.setField("thousandsSeparator", "'");
+      ed.cancelReading();
+      expect(ed.draft.thousandsSeparator).toBe(".");
+      pickSheet(ed, "B");
+      expect(ed.draft.thousandsSeparator).toBe("");
+    });
+
+    it("is checked against the values also when it was saved with the profile", () => {
+      const saved = { ...open().draft, id: "bank", name: "bank" };
+      expect(saved.thousandsSeparator).toBe(".");
+      const withSaved = { getProfiles: () => [saved] } as unknown as Project;
+      const ed = new ProfileEditor(withSaved, "bank.xlsx", book(), "bank");
+      ed.setRole("Saaja", "info");
+      ed.setRole("Saaja", "description");
+      expect(ed.draft.thousandsSeparator).toBe(".");
+      pickSheet(ed, "B");
+      expect(parseAmount("12.5", ed.draft)).toBe(12.5);
+      expect(ed.problem()).toBe("");
+      // the saved profile itself is not touched
+      expect(saved.thousandsSeparator).toBe(".");
+    });
+
+    describe("saved with the profile", () => {
+      const withAmounts = (...amounts: string[]) => {
+        const rows = amounts.map((a) => `1.2.2024;${a};Prisma;KORTTIOSTO;${a}`);
+        const saved = defaultProfile({
+          id: "bank",
+          name: "bank",
+          filePattern: "bank",
+          delimiter: ";",
+          thousandsSeparator: ".",
+          columns: { date: "Päivä", amount: "Summa", description: ["Saaja"], info: [] },
+        });
+        const file = new TextEncoder().encode(["Päivä;Summa;Saaja;Viesti;Kulu", ...rows].join("\n"));
+        return new ProfileEditor({ getProfiles: () => [saved] } as unknown as Project, "bank.csv", file, "bank");
+      };
+
+      it.each([[["1.234", "2.500", ",50"]], [["1.234,56", ",50"]], [["1.234", "007,00"]]])("stays with %j", (amounts) => {
+        const ed = withAmounts(...amounts);
+        ed.setRole("Viesti", "info");
+        expect(ed.draft.thousandsSeparator).toBe(".");
+        ed.setRole("Kulu", "amount");
+        expect(ed.draft.thousandsSeparator).toBe(".");
+        ed.reload();
+        ed.guess();
+        expect(ed.draft).toMatchObject({ decimalSeparator: ",", thousandsSeparator: "." });
+      });
+
+      it("goes with 12.5 when the amounts are read again, and not when an info column is chosen", () => {
+        const ed = withAmounts("1.234", "12.5");
+        ed.setRole("Viesti", "info");
+        expect(ed.draft.thousandsSeparator).toBe(".");
+        ed.setRole("Kulu", "amount");
+        expect(ed.draft.thousandsSeparator).toBe("");
+      });
+    });
+
+    it("comes from the debit and credit columns when the amounts are there", () => {
+      const file = new TextEncoder().encode(
+        "Päivä;Summa;Saaja;Otto;Pano\n1.2.2024;1.234,56;Prisma;12.5;\n2.2.2024;-5,00;Palkka;;1234.75\n",
+      );
+      const ed = new ProfileEditor(project, "bank.csv", file, "");
+      expect(ed.draft.thousandsSeparator).toBe(".");
+      ed.setField("sign", "debitCredit");
+      ed.setRole("Otto", "debit");
+      ed.setRole("Pano", "credit");
+      ed.guess();
+      expect(ed.draft).toMatchObject({ decimalSeparator: ".", thousandsSeparator: "" });
+      expect(parseAmount("12.5", ed.draft)).toBe(12.5);
+    });
+
+    it("gives way to a chosen one, which stays while the values allow it", () => {
+      const file = new TextEncoder().encode("Päivä;Summa;Saaja;Kulu\n1.2.2024;1.234;Prisma;12.5\n2.2.2024;5.678;Lidl;1234.75\n");
+      const ed = new ProfileEditor(project, "bank.csv", file, "");
+      expect(ed.draft.thousandsSeparator).toBe("");
+      ed.setField("decimalSeparator", ",");
+      ed.setField("thousandsSeparator", ".");
+      ed.setField("encoding", "utf-8");
+      ed.reload();
+      ed.guess();
+      expect(ed.draft).toMatchObject({ decimalSeparator: ",", thousandsSeparator: "." });
+      ed.setRole("Kulu", "amount");
+      expect(ed.draft.thousandsSeparator).toBe("");
+      // "no separator" chosen by hand stays too
+      const none = open();
+      none.setField("thousandsSeparator", "");
+      none.reload();
+      expect(none.draft.thousandsSeparator).toBe("");
+    });
+
+    it("is never the decimal separator", () => {
+      const ed = open();
+      expect(ed.problem()).toBe("");
+      ed.setField("decimalSeparator", ".");
+      expect(ed.problem()).toBe(t("rowsUnreadHint"));
+    });
   });
 
   it("will not save a profile that names a column the file does not have", () => {
@@ -489,6 +635,30 @@ describe("profile editor", () => {
     expect(fileProblemText(big)).toContain("shorter period");
     setLang("fi");
     expect(fileProblemText(big)).toContain("raja on 50 Mt");
+  });
+
+  it("says what to do with a file that is too large when unpacked", () => {
+    // an empty list of files with one entry of 333 MB
+    const v = new DataView(new ArrayBuffer(4 + 46 + 22));
+    v.setUint32(0, 0x04034b50, true);
+    v.setUint32(4, 0x02014b50, true);
+    v.setUint32(4 + 24, 333 * 1024 * 1024, true);
+    v.setUint32(50, 0x06054b50, true);
+    v.setUint32(50 + 16, 4, true);
+    const packed = new Uint8Array(v.buffer);
+    setLang("en");
+    expect(fileProblemText(packed)).toContain("too large when unpacked (333 MB, the limit is 200 MB)");
+    setLang("fi");
+    expect(new ProfileEditor(project, "big.xlsx", packed, "").problem()).toContain("purettuna liian suuri (333 Mt, raja on 200 Mt)");
+  });
+
+  it("names the line of a quotation mark that is not closed, in the language of the page", () => {
+    const file = new TextEncoder().encode('Päivä;Summa;Saaja\n1.2.2024;-1,00;"Prisma\n2.2.2024;-2,00;Lidl\n');
+    const ed = new ProfileEditor(project, "bank.csv", file, "");
+    setLang("en");
+    expect(ed.problem()).toContain('The quotation mark (") on line 2 is not closed');
+    setLang("fi");
+    expect(ed.problem()).toContain('Rivin 2 lainausmerkki (") jää auki');
   });
 
   it("says what to do with an empty file, and nothing for a readable one", () => {

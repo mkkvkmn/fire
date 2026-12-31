@@ -2,11 +2,12 @@
 // type conversion in test_s_03_loader).
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import * as XLSX from "xlsx";
 import { parseAmount } from "./amounts";
 import { parseConfigDate, parseDate } from "./dates";
 import { decodeText, detectEncoding } from "./decode";
 import { sha256Hex } from "./sha256";
-import { dedupeHeaders, excelSerialToText, guessLayout, parseCsv, parseXlsx, sniffDelimiter } from "./tables";
+import { dedupeHeaders, excelSerialToText, guessLayout, parseCsv, parseXlsx } from "./tables";
 import { SOURCE_DIR, readBytes } from "./testing/sampleData";
 
 describe("parseDate", () => {
@@ -25,6 +26,8 @@ describe("parseDate", () => {
     expect(parseDate("40.4.2024", "%d.%m.%Y")).toBeNull();
     expect(parseDate("29.2.2023", "%d.%m.%Y")).toBeNull();
     expect(parseDate("", "%d.%m.%Y")).toBeNull();
+    expect(parseDate("1.2.2024 23:59", "%d.%m.%Y %H:%M")).toBe("2024-02-01");
+    expect(parseDate("1.2.2024 24:00", "%d.%m.%Y %H:%M")).toBeNull();
   });
   it("parses the v2 config date forms", () => {
     expect(parseConfigDate("1/31/2023")).toBe("2023-01-31");
@@ -76,9 +79,9 @@ describe("tables", () => {
     ]);
   });
   it("sniffs delimiters", () => {
-    expect(sniffDelimiter("a;b;c\n1;2;3")).toBe(";");
-    expect(sniffDelimiter("a\tb\n1\t2")).toBe("\t");
-    expect(sniffDelimiter("a,b\n1,2")).toBe(",");
+    expect(guessLayout("a;b;c\n1;2;3").delimiter).toBe(";");
+    expect(guessLayout("a\tb\n1\t2").delimiter).toBe("\t");
+    expect(guessLayout("a,b\n1,2").delimiter).toBe(",");
   });
   it("finds the header below title lines", () => {
     expect(guessLayout("Report generated 2025-02-01\nDate,Text,Debit\n1,2,3\n4,5,6")).toEqual({ delimiter: ",", skipRows: 1 });
@@ -115,6 +118,54 @@ describe("tables", () => {
     expect(t.rows[0]?.[6]).toBe("-11.65");
     expect(excelSerialToText(45016.5)).toBe("2023-03-31 12:00:00");
   });
+  const workbook = (cells: Record<string, XLSX.CellObject>, date1904 = false): Uint8Array => {
+    const wb: XLSX.WorkBook = { SheetNames: ["s"], Sheets: { s: { "!ref": "A1:C3", ...cells } }, Workbook: { WBProps: { date1904 } } };
+    return new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+  };
+
+  it("reads an Excel error as its text, never as an amount", () => {
+    const errors = { A2: { t: "e", v: 0x2a }, B2: { t: "e", v: 0x07 }, C2: { t: "n", v: 42 } } as const;
+    const t = parseXlsx(workbook({ A1: { t: "s", v: "a" }, B1: { t: "s", v: "b" }, C1: { t: "s", v: "c" }, ...errors }));
+    expect(t.rows).toEqual([["#N/A", "#DIV/0!", "42"]]);
+    expect(t.rows[0]!.map((v) => parseAmount(v))).toEqual([null, null, 42]);
+  });
+
+  it("reads the dates of a workbook that counts from 1904", () => {
+    const cells = {
+      A1: { t: "s", v: "date" },
+      A2: { t: "n", v: 45000, z: "yyyy-mm-dd" },
+      B1: { t: "s", v: "n" },
+      B2: { t: "n", v: 45000 },
+    } as const;
+    expect(parseXlsx(workbook(cells)).rows[0]!.slice(0, 2)).toEqual(["2023-03-15 00:00:00", "45000"]);
+    expect(parseXlsx(workbook(cells, true)).rows[0]!.slice(0, 2)).toEqual(["2027-03-16 00:00:00", "45000"]);
+  });
+
+  it("refuses a CSV where an unclosed quotation mark takes rows into one value", () => {
+    const head = "date;payee;amount\r\n1.2.2024;Prisma;-1,00\r\n";
+    // never closed, and closed by the mark of a later value
+    for (const last of ["Kahvila", '"Kahvila"']) {
+      const text = `${head}2.2.2024;"Ravintola;-2,00\r\n3.2.2024;Kioski;-3,00\r\n4.2.2024;${last};-4,00\r\n`;
+      expect(() => parseCsv(text, { delimiter: ";" })).toThrow("the quotation mark on line 3 is not closed");
+    }
+  });
+
+  it("reads quotation marks that take no row with them", () => {
+    const rows = (text: string) => parseCsv(`a;b\n${text}`, { delimiter: ";" }).rows;
+    expect(rows('"Baari "Kulma" Oy";1\n"x";2')).toEqual([
+      ['Baari "Kulma" Oy', "1"],
+      ["x", "2"],
+    ]);
+    expect(rows('"two\nlines";1\nx;2')).toEqual([
+      ["two\nlines", "1"],
+      ["x", "2"],
+    ]);
+    expect(rows('x;1\ny;"2')).toEqual([
+      ["x", "1"],
+      ["y", "2"],
+    ]);
+  });
+
   it("picks the named sheet or the first", () => {
     expect(parseXlsx(readBytes(join(SOURCE_DIR, "penno.xlsx")), { sheet: "missing" }).headers[0]).toBe("Päivämäärä");
   });

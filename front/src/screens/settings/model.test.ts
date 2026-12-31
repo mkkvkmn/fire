@@ -1,10 +1,11 @@
-// The settings draft: number typing, next ids, owner renames across every list, and the checks that
-// block saving.
+// The settings draft: number typing, next ids, and the checks that block saving.
 import type { SqlJsStatic } from "sql.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import { saveDraft } from "../../project/service";
 import { Project } from "../../storage/project";
 import { loadSqlJs } from "../../storage/sqljs";
-import { moveRule, nextNumericId, parseNumber, validate, withRenames, type Draft } from "./model";
+import { fmt } from "../../ui/texts";
+import { moveRule, nextNumericId, parseNumber, toSettings, validate, type Draft } from "./model";
 
 let SQL: SqlJsStatic;
 beforeAll(async () => {
@@ -19,7 +20,6 @@ const draft = (patch: Partial<Draft> = {}): Draft => ({
   targets: [],
   defaultOwner: "a",
   accountOwners: {},
-  renames: {},
   ...patch,
 });
 
@@ -35,34 +35,61 @@ describe("settings draft", () => {
     expect(nextNumericId([])).toBe("1");
   });
 
-  it("renames a member everywhere: splits, targets, fixes, account owners and the default", () => {
-    const d = draft({
-      defaultOwner: "a",
-      accountOwners: { pankki: "a" },
-      splits: [{ start: "2024-01-01", end: "2024-12-31", account: "pankki", share: 0.5, owner: "a" }],
-      fixes: [{ id: "1", txId: "t", owner: "a" }],
-      targets: [
-        { name: "x", start: "2024-01-01", end: "2024-12-31", owner: "a", monthlyAmount: 1, class: "menot", category: "", subCategory: "" },
-      ],
-      renames: { a: "b" },
-    });
-    const r = withRenames(d);
-    expect([r.defaultOwner, r.accountOwners?.pankki, r.splits?.[0]?.owner, r.fixes?.[0]?.owner, r.targets?.[0]?.owner]).toEqual([
-      "b",
-      "b",
-      "b",
-      "b",
-      "b",
-    ]);
-  });
-
   it("blocks saving a split with a wrong date or share", () => {
     const p = Project.create(SQL);
     p.setSettings({ defaultOwner: "a" });
     const split = { start: "2024-01-01", end: "2024-12-31", account: "pankki", share: 0.5, owner: "a" };
     expect(validate(p, draft({ splits: [split] }))).toBe("");
     expect(validate(p, draft({ splits: [{ ...split, start: "1.1.2024" }] }))).not.toBe("");
+    expect(validate(p, draft({ splits: [{ ...split, end: "2024-02-31" }] }))).toBe(fmt("invalidDate", { v: "2024-02-31" }));
     expect(validate(p, draft({ splits: [{ ...split, share: 1.5 }] }))).not.toBe("");
+  });
+
+  it("lets every other save through while stored items have a date that does not exist", () => {
+    const p = Project.create(SQL);
+    p.setSettings({ defaultOwner: "a" });
+    const target = {
+      name: "x",
+      start: "2024-01-01",
+      end: "2024-02-31",
+      owner: "a",
+      monthlyAmount: 1,
+      class: "menot",
+      category: "",
+      subCategory: "",
+    };
+    const split = { start: "2024-01-01", end: "2024-02-31", account: "pankki", share: 0.5, owner: "a" };
+    const fix = { id: "1", txId: "gone-1", date: "2024-02-31" };
+    const other = { ...target, name: "y" };
+    const stored = { targets: [target, other], splits: [split], fixes: [fix] };
+    saveDraft(p, stored);
+    const save = (patch: Partial<Draft>) => {
+      const d = draft({ ...stored, ...patch });
+      expect(validate(p, d)).toBe("");
+      saveDraft(p, toSettings(d));
+    };
+    const rule = {
+      id: "1",
+      account: "",
+      description: "kauppa",
+      info: "",
+      amount: "any" as const,
+      class: "menot",
+      category: "",
+      subCategory: "",
+    };
+    save({ rules: [rule] });
+    expect(p.getRules()).toEqual([rule]);
+    const repaired = { ...target, end: "2024-02-29" };
+    save({ targets: [repaired, other] });
+    expect(p.getTargets()).toEqual([repaired, other]);
+    save({ targets: [other] });
+    expect(p.getTargets()).toEqual([other]);
+    // the item itself is asked once it changes
+    const wrong = fmt("invalidDate", { v: "2024-02-31" });
+    expect(validate(p, draft({ targets: [{ ...other, name: "z" }] }))).toBe(wrong);
+    expect(validate(p, draft({ splits: [{ ...split, share: 1 }] }))).toBe(wrong);
+    expect(validate(p, draft({ fixes: [{ ...fix, category: "z" }] }))).toBe(wrong);
   });
 
   it("blocks a rule without a condition (it would take every row), but an amount alone is a condition", () => {
@@ -79,6 +106,22 @@ describe("settings draft", () => {
     p.setRules([rule]);
     expect(validate(p, draft({ rules: [rule] }))).toBe("");
     expect(validate(p, draft({ rules: [{ ...rule, class: "tulot" }] }))).toContain("1");
+  });
+
+  it("blocks a new pattern that could block the page, and leaves a stored one as it is", () => {
+    const p = Project.create(SQL);
+    p.setSettings({ defaultOwner: "a" });
+    const rule = { id: "1", account: "", description: "", info: "", amount: "any" as const, class: "menot", category: "", subCategory: "" };
+    const check = (description: string) => validate(p, draft({ rules: [{ ...rule, description }] }));
+    for (const slow of ["(a+)+$", "(?:a*)*$", "([a-z]+)*$", "(\\w+\\s?)+oy", "(a+|b)+$", "(b|a+)+$", "(a{2,})+$", "(a+){2,}$", "(a+?)+$"])
+      expect(check(slow)).toBe(fmt("slowPattern", { e: slow }));
+    for (const fine of ["^(\\w+\\s)+oy$", "^(\\d+,)*\\d+$", "^(\\d{4})+$", "^(k-.*)?market", "^\\(a+\\)+$", "EUR (Dist"])
+      expect(check(fine)).toBe("");
+    const stored = { ...rule, description: "(\\w+\\s?)+oy" };
+    p.setRules([stored]);
+    expect(validate(p, draft({ rules: [stored] }))).toBe("");
+    expect(validate(p, draft({ rules: [{ ...stored, category: "ruoka" }] }))).toBe("");
+    expect(validate(p, draft({ rules: [{ ...stored, info: "(a+)+" }] }))).toBe(fmt("slowPattern", { e: "(a+)+" }));
   });
 
   it("moves a rule to the start, to the end, or right after another rule", () => {

@@ -18,7 +18,7 @@ export class ProjectFileError extends Error {
   }
 }
 
-export interface ProjectSettings {
+interface ProjectSettings {
   /** Last locked month `YYYY-MM`, or "" when nothing is locked. */
   lockedThrough: string;
   defaultOwner: string;
@@ -46,7 +46,7 @@ export interface ProjectSettings {
   held: Record<string, string>;
 }
 
-export interface ReportView {
+interface ReportView {
   /** "" = every member. */
   owner: string;
   /** "thisYear", "last12", "lastYear", "all" or "custom": a preset follows the newest data. */
@@ -82,17 +82,15 @@ const DEFAULT_SETTINGS: ProjectSettings = {
   held: {},
 };
 
-export interface SourceFileInfo {
+interface SourceFileInfo {
   id: number;
   name: string;
-  hash: string;
-  size: number;
   profileId: string;
   importedAt: string;
   rowCount: number;
 }
 
-export interface ProjectCounts {
+interface ProjectCounts {
   sourceFiles: number;
   rawRows: number;
   ledgerRows: number;
@@ -381,10 +379,10 @@ export class Project {
   // ---- source files and raw rows
 
   /** Stores a source file; a file with the same content is stored once and its id returned. */
-  addSourceFile(name: string, bytes: Uint8Array, profileId: string): { id: number; existed: boolean } {
+  addSourceFile(name: string, bytes: Uint8Array, profileId: string): number {
     const hash = sha256Bytes(bytes);
     const hit = this.all("SELECT id FROM source_files WHERE hash = ?", [hash])[0];
-    if (hit) return { id: num(hit.id), existed: true };
+    if (hit) return num(hit.id);
     this.forgetRows();
     this.db.run("INSERT INTO source_files(name, hash, size, bytes, profile_id, imported_at) VALUES (?,?,?,?,?,?)", [
       name,
@@ -394,19 +392,17 @@ export class Project {
       profileId,
       new Date().toISOString(),
     ]);
-    return { id: num(this.db.exec("SELECT last_insert_rowid()")[0]?.values[0]?.[0] ?? null), existed: false };
+    return num(this.db.exec("SELECT last_insert_rowid()")[0]?.values[0]?.[0] ?? null);
   }
 
   getSourceFiles(): SourceFileInfo[] {
     return this.all(
-      `SELECT f.id, f.name, f.hash, f.size, f.profile_id, f.imported_at, count(r.tx_id) AS row_count
+      `SELECT f.id, f.name, f.profile_id, f.imported_at, count(r.tx_id) AS row_count
        FROM source_files f LEFT JOIN raw_rows r ON r.source_file_id = f.id
        GROUP BY f.id ORDER BY f.id`,
     ).map((r) => ({
       id: num(r.id),
       name: str(r.name),
-      hash: str(r.hash),
-      size: num(r.size),
       profileId: str(r.profile_id),
       importedAt: str(r.imported_at),
       rowCount: num(r.row_count),
@@ -449,11 +445,15 @@ export class Project {
     this.db.run("DELETE FROM raw_rows WHERE source_file_id = ?", [sourceFileId]);
   }
 
-  /** Highest occurrence per content hash, the `existing` input of readSourceRows. */
-  hashCounts(): Map<string, number> {
-    return new Map(
-      this.all("SELECT content_hash, max(occurrence) AS n FROM raw_rows GROUP BY content_hash").map((r) => [str(r.content_hash), num(r.n)]),
-    );
+  /** Stores the content hash and occurrence of rows after an account got a new name; their ids stay. */
+  setContentHashes(rows: Pick<SourceRow, "txId" | "contentHash" | "occurrence">[]): void {
+    this.forgetRows();
+    this.transaction(() => {
+      this.insertMany(
+        "UPDATE raw_rows SET content_hash = ?, occurrence = ? WHERE tx_id = ?",
+        rows.map((r) => [r.contentHash, r.occurrence, r.txId]),
+      );
+    });
   }
 
   /**

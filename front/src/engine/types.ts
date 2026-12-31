@@ -19,7 +19,7 @@ export interface NormalizedFields {
   amount: number | null;
 }
 
-export type SignHandling =
+type SignHandling =
   | { kind: "asis" }
   | { kind: "flip" }
   /** Separate debit (money out) and credit (money in) columns; amount = credit - debit. */
@@ -45,7 +45,6 @@ export interface SourceProfile {
   sheet: string;
   /** Python strptime formats separated by "|", tried in order. */
   dateFormats: string;
-  dayFirst: boolean;
   decimalSeparator: "," | ".";
   /** Thousands separator to strip, besides spaces which are always stripped. Empty for none. */
   thousandsSeparator: string;
@@ -129,7 +128,7 @@ export interface Target {
   subCategory: string;
 }
 
-export type RowType = "Actual" | "Target";
+type RowType = "Actual" | "Target";
 
 /** A source row after import: its id, all its source columns and the derived fields. */
 export interface SourceRow {

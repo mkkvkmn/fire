@@ -4,6 +4,9 @@ import { formatCount } from "./format";
 import { html, raw } from "./html";
 import { fmt, t, type TextKey } from "./texts";
 
+/** Imported files listed before "Näytä kaikki" (Projekti and Tuonti). */
+export const RECENT_FILES = 10;
+
 /**
  * "Showing a of n" and a "Show more" button while rows are left; nothing when no row matches (the
  * table says so itself). `action` is the button's data attribute, e.g. ["imp", "moreRows"].

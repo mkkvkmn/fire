@@ -375,8 +375,8 @@ function openProjectFile(SQL: SqlJsStatic, bytes: Uint8Array, name: string): Pro
   try {
     return Project.open(SQL, bytes);
   } catch (e) {
-    if (e instanceof ProjectFileError && e.kind === "notProject") throw new Error(fmt("openNotProject", { f: name }));
-    if (e instanceof ProjectFileError && e.kind === "tooNew") throw new Error(fmt("openTooNew", { f: name }));
+    if (e instanceof ProjectFileError && e.kind === "notProject") throw new Error(fmt("openNotProject", { f: name }), { cause: e });
+    if (e instanceof ProjectFileError && e.kind === "tooNew") throw new Error(fmt("openTooNew", { f: name }), { cause: e });
     throw e;
   }
 }

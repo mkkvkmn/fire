@@ -18,11 +18,16 @@ export function classTagLabel(cls: string): string {
   return (CLASSES as readonly string[]).includes(cls) ? t(cls as (typeof CLASSES)[number]) : cls;
 }
 
+/** The colour-coded tag of a class. */
+export function classTag(cls: string): string {
+  const c = cls.toLowerCase();
+  return html`<span class="cls cls-${c}" title="${c}">${classTagLabel(c)}</span>`;
+}
+
 export function classification(cls: string, category: string, subCategory: string): string {
   if (!cls) return html`<span class="pill warn">${t("uncategorised")}</span>`;
-  const c = cls.toLowerCase();
   return html`<div class="classif">
-    <span class="cls cls-${c}" title="${c}">${classTagLabel(c)}</span>
+    ${raw(classTag(cls))}
     <div class="cat"><span>${category || t("unnamed")}</span>${raw(subCategory ? html`<small>${subCategory}</small>` : "")}</div>
   </div>`;
 }

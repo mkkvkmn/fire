@@ -11,6 +11,8 @@ const globals = await load("globals");
 const tseslint = await load("typescript-eslint");
 
 const noNetwork = "fire makes no network requests (connect-src 'none').";
+/** Everything that can send a request. The page's policy does not stop WebRTC, so this rule is the only guard for it. */
+const network = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "WebTransport", "RTCPeerConnection", "Worker"];
 
 export default tseslint.config(
   { ignores: ["dist/**", "node_modules/**", "lint/**"] },
@@ -24,13 +26,13 @@ export default tseslint.config(
     },
     rules: {
       // the product promise: the page makes no network requests after load
-      "no-restricted-globals": [
+      "no-restricted-globals": ["error", ...network.map((name) => ({ name, message: noNetwork }))],
+      // the same names as a property: window.fetch, new globalThis.WebSocket
+      "no-restricted-syntax": [
         "error",
-        { name: "fetch", message: noNetwork },
-        { name: "XMLHttpRequest", message: noNetwork },
-        { name: "WebSocket", message: noNetwork },
-        { name: "EventSource", message: noNetwork },
+        { selector: `MemberExpression > Identifier.property[name=/^(${network.join("|")})$/]`, message: noNetwork },
       ],
+      "no-eval": "error",
       "no-restricted-properties": ["error", { object: "navigator", property: "sendBeacon", message: noNetwork }],
       eqeqeq: ["error", "always"],
       "no-var": "error",
@@ -42,6 +44,6 @@ export default tseslint.config(
   {
     // tests and build files run in Node and may read files freely
     files: ["**/*.test.ts", "scripts/**", "*.ts", "*.mjs"],
-    rules: { "no-restricted-globals": "off" },
+    rules: { "no-restricted-globals": "off", "no-restricted-syntax": "off" },
   },
 );

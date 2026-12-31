@@ -19,11 +19,18 @@ describe("final_data.csv export", () => {
     expect(pyNumber(1)).toBe("1.0");
     expect(pyNumber(0.5)).toBe("0.5");
     expect(csvField("a,b")).toBe('"a,b"');
+    expect(csvField("a\rb")).toBe('"a\rb"');
     expect(csvField('say "hi"')).toBe('"say ""hi"""');
   });
 
   it("never writes a text cell a spreadsheet would run as a formula", () => {
     for (const v of ["=1+1", "+358", "-Prisma", "@SUM(A1)", "\tx"]) expect(textCell(v)).toBe(`'${v}`);
+    // a Finnish Excel splits a line at every ;, and any program splits it at a line break
+    expect(textCell("x;=1+1")).toBe("x;'=1+1");
+    expect(textCell('x; "=1+1"')).toBe('x;\' "=1+1"');
+    expect(textCell("x\n@SUM(A1);-2")).toBe("x\n'@SUM(A1);'-2");
+    for (const v of ["\nx", "\rx"]) expect(textCell(v)).toBe(`'${v}`);
+    expect(textCell("a;b;c")).toBe("a;b;c");
     expect(textCell("Prisma = ruoka")).toBe("Prisma = ruoka");
     expect(textCell("")).toBe("");
   });

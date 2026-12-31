@@ -6,6 +6,7 @@
 // The report measures key on a few Finnish category names (sijoitusvarallisuus, ansiotulot,
 // pääomatulot, osinkotulot), so those stay Finnish in both languages.
 import { addMonths } from "../analytics/period";
+import { escapeRegex } from "../engine/categorize";
 import { defaultProfile } from "../engine/profiles";
 import type { Rule, SourceProfile, Split, Target } from "../engine/types";
 
@@ -354,7 +355,6 @@ export function demoData(lang: DemoLang, end: string): DemoData {
       account: T.profileNames.card,
       delimiter: ",",
       dateFormats: "%Y-%m-%d",
-      dayFirst: false,
       decimalSeparator: ".",
       columns: { date: "Date", amount: "Amount", description: ["Merchant"], info: ["Category"] },
     }),
@@ -380,7 +380,7 @@ export function demoData(lang: DemoLang, end: string): DemoData {
     }),
   ];
 
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").toLowerCase();
+  const esc = (s: string) => escapeRegex(s).toLowerCase();
   let id = 0;
   const C = T.cat;
   const rule = (match: Partial<Pick<Rule, "account" | "description" | "info" | "amount">>, cls: string, cat: string[]): Rule => ({

@@ -16,7 +16,7 @@ import {
 } from "../project/migrate";
 import type { Project } from "../storage/project";
 import { formatCount, formatMoney } from "../ui/format";
-import { html, raw } from "../ui/html";
+import { html, option, raw } from "../ui/html";
 import { icon } from "../ui/icons";
 import { fmt, plural, t, type TextKey } from "../ui/texts";
 
@@ -50,7 +50,7 @@ export class MigrateView {
   private pending: Pending | null = null;
   private opts = {
     projectName: "",
-    defaultOwner: "mkk",
+    defaultOwner: "",
     useTargets: true,
     useNordnet: true,
     lock: true,
@@ -138,7 +138,7 @@ export class MigrateView {
         <div class="grid g-2">
           <label class="field">${t("projectNameLabel")}<input data-mig="projectName" value="${o.projectName}" /></label>
           <label class="field"
-            >${t("migOwner")}<input data-mig="defaultOwner" value="${o.defaultOwner}" /><small>${t("migOwnerHint")}</small></label
+            >${t("migOwner")}<input data-mig="defaultOwner" value="${o.defaultOwner}" required /><small>${t("migOwnerHint")}</small></label
           >
         </div>
         <div class="mig-checks">
@@ -385,6 +385,14 @@ export class MigrateView {
               </div>`
             : "",
         )}
+        ${raw(
+          r.unread.length
+            ? html`<div class="note warn small">
+                ${raw(icon("alert"))}
+                <div>${t("migUnread")} ${raw(r.unread.map((l) => html`<div class="mono">${l}</div>`).join(""))}</div>
+              </div>`
+            : "",
+        )}
         ${raw(parity)}
         <details class="mig-files">
           <summary>
@@ -443,6 +451,13 @@ export class MigrateView {
       }
       case "run": {
         if (!this.found || this.running) return true;
+        if (!this.opts.defaultOwner) {
+          // as on the new project form, the browser says that the field is needed
+          const field = document.querySelector<HTMLInputElement>('[data-mig="defaultOwner"]');
+          if (field) field.value = "";
+          field?.reportValidity();
+          return false;
+        }
         this.pending?.project.close();
         this.pending = null;
         this.error = "";
@@ -496,12 +511,8 @@ export class MigrateView {
       html`<label class="field"
         >${label}<select data-mig="${key}">
           ${raw(
-            html`<option value="" ${raw(this.chosen[key] ? "" : "selected")}>${t("migChooseCopy")}</option>` +
-              list
-                .map(
-                  (r) => html`<option value="${r}" ${raw(this.chosen[key] === r ? "selected" : "")}>${r || t("migPickedFolder")}</option>`,
-                )
-                .join(""),
+            option("", t("migChooseCopy"), !this.chosen[key]) +
+              list.map((r) => option(r, r || t("migPickedFolder"), this.chosen[key] === r)).join(""),
           )}
         </select></label
       >`;
@@ -522,7 +533,6 @@ export class MigrateView {
     if (k === "config" || k === "data") {
       this.chosen[k] = el.value;
       this.refind();
-      this.stale = !!this.pending;
       return true;
     }
     if (k === "useTargets" || k === "useNordnet" || k === "lock") {

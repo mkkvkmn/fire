@@ -90,6 +90,19 @@ describe("locked periods", () => {
     expect(category(p, "2024-03")).toBe("kauppa");
   });
 
+  it("a new account name in the file profile offers no row of a locked month again", () => {
+    const p = setup();
+    setLock(p, "2024-02");
+    const locked = p.getLedger().filter((r) => r.month === "2024-01");
+    updateProfile(p, { ...bank, account: "bank-2" });
+    expect(reviewData(p).late).toEqual([]);
+    expect(p.getLedger().filter((r) => r.month === "2024-01")).toEqual(locked);
+    expect(p.getLedger().map((r) => [r.month, r.account])).toEqual([
+      ["2024-03", "bank-2"],
+      ["2024-01", "bank"],
+    ]);
+  });
+
   it("opening the lock changes no row: the rows that differ wait for a review", () => {
     const p = setup();
     setLock(p, "2024-02");

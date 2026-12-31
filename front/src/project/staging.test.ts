@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { defaultProfile } from "../engine/profiles";
 import { Project } from "../storage/project";
 import { loadSqlJs } from "../storage/sqljs";
-import { addRule, importFile, rebuildLedger, reviewData } from "./service";
+import { importFile, rebuildLedger, reviewData, saveDraft } from "./service";
 import { Staging } from "./staging";
 
 let SQL: SqlJsStatic;
@@ -51,15 +51,19 @@ describe("staging", () => {
     const p = project();
     const s = new Staging();
     s.add(p, [{ name: "bank.csv", bytes: FILE }]);
-    addRule(p, {
-      id: "1",
-      account: "",
-      description: "Prisma",
-      info: "",
-      amount: "neg",
-      class: "menot",
-      category: "ruoka",
-      subCategory: "",
+    saveDraft(p, {
+      rules: [
+        {
+          id: "1",
+          account: "",
+          description: "Prisma",
+          info: "",
+          amount: "neg",
+          class: "menot",
+          category: "ruoka",
+          subCategory: "",
+        },
+      ],
     });
     expect(s.preview(p).uncategorized.map((r) => r.fields.description)).toEqual(["Palkka"]);
     const pay = s.stagedRows().find((r) => r.fields.description === "Palkka")!;

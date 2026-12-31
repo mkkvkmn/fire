@@ -41,7 +41,7 @@ export function processRows(rows: SourceRow[], config: PipelineConfig): Pipeline
       invalid.push(r);
       continue;
     }
-    const cat = categorizeRow(compiled, { account, description, info, amount });
+    const cat = categorizeRow(compiled, r.fields);
     if (!cat) uncategorized.push(r);
     for (const part of splitParts(account, date, config.splits, config.defaultOwner, config.accountOwners)) {
       ledger.push({

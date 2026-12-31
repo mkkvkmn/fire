@@ -1,7 +1,7 @@
 // Chart layout: stacked bars share a slot and scale by their total; value labels show only when
 // every label fits.
 import { describe, expect, it } from "vitest";
-import { chartWidth, drawsCharts, PHONE_QUERY, redrawOnPhoneChange, renderChart } from "./charts";
+import { chartWidth, drawsCharts, redrawOnResize, renderChart } from "./charts";
 
 const labels = (svg: string) => [...svg.matchAll(/<text class="lbl"[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
 
@@ -34,17 +34,18 @@ describe("charts", () => {
 
   it("draws narrow at phone width so the text renders at its own size", () => {
     expect(chartWidth(1000, 375)).toBe(293);
-    expect(chartWidth(1000, 1280)).toBe(1000);
+    expect(chartWidth(1000, 1440)).toBe(1000);
     expect(chartWidth(720, undefined)).toBe(720);
   });
 
-  it("names the phone media query with the same limit as the width", () => {
-    expect(PHONE_QUERY).toBe("(max-width: 600px)");
-    expect(chartWidth(1000, 600)).toBe(518);
-    expect(chartWidth(1000, 601)).toBe(1000);
+  it("draws at the width of the card on a page between a phone and a wide window", () => {
+    expect(chartWidth(1000, 820)).toBe(738);
+    expect(chartWidth(1000, 1024)).toBe(646);
+    expect(chartWidth(1000, 1280)).toBe(902);
+    expect(chartWidth(720, 1280)).toBe(720);
   });
 
-  it("redraws only the Dashboard when the phone query flips", () => {
+  it("redraws only the Dashboard when the page width changes", () => {
     expect(drawsCharts("overview")).toBe(true);
     for (const route of ["rows", "import", "settings", "project", "welcome"]) expect(drawsCharts(route)).toBe(false);
   });
@@ -52,9 +53,9 @@ describe("charts", () => {
   it("does not redraw the Dashboard while a FiRe input is typed in, so the typed value stays", () => {
     const fireInput = { matches: (sel: string): boolean => sel === "[data-fire]" };
     const otherField = { matches: () => false };
-    expect(redrawOnPhoneChange("overview", fireInput)).toBe(false);
-    expect(redrawOnPhoneChange("overview", otherField)).toBe(true);
-    expect(redrawOnPhoneChange("overview", null)).toBe(true);
-    expect(redrawOnPhoneChange("settings", null)).toBe(false);
+    expect(redrawOnResize("overview", fireInput)).toBe(false);
+    expect(redrawOnResize("overview", otherField)).toBe(true);
+    expect(redrawOnResize("overview", null)).toBe(true);
+    expect(redrawOnResize("settings", null)).toBe(false);
   });
 });

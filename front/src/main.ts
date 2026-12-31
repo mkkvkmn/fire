@@ -10,9 +10,9 @@ import { RowsScreen } from "./screens/reports/rows";
 import { OverviewScreen } from "./screens/reports/overview";
 import { SettingsScreen } from "./screens/settingsScreen";
 import { WelcomeScreen } from "./screens/welcome";
-import { installChartTooltips, PHONE_QUERY, redrawOnPhoneChange } from "./ui/charts";
+import { CHART_WIDTH, chartWidth, installChartTooltips, redrawOnResize } from "./ui/charts";
 import { html } from "./ui/html";
-import { sampleBanner, sidebar, type Route } from "./ui/shell";
+import { sampleBanner, sidebar, type Route, type ShellContext } from "./ui/shell";
 import { getLang, setLang, t, type Lang } from "./ui/texts";
 import { showToast } from "./ui/toast";
 import { trapDrawerFocus } from "./ui/drawer";
@@ -155,6 +155,18 @@ app.addEventListener("click", (e) => {
   }
 });
 
+// Esc closes the information bubble the focus opened, and nothing else (capture: before a drawer around it).
+window.addEventListener(
+  "keydown",
+  (e) => {
+    const el = document.activeElement;
+    if (e.key !== "Escape" || !(el instanceof HTMLElement) || !el.matches(".info-pop")) return;
+    e.preventDefault();
+    el.blur();
+  },
+  true,
+);
+
 // Ctrl+S saves the project file.
 window.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && session.state.project && !session.state.sample) {
@@ -170,26 +182,32 @@ window.addEventListener("beforeunload", (e) => {
   if ((!flow.staging.empty && !session.state.sample) || settingsScreen.dirty()) e.preventDefault();
 });
 
+let chartsAt = 0;
+function renderOverview(): void {
+  chartsAt = chartWidth(CHART_WIDTH);
+  overview.render();
+}
+
 function render(): void {
   const { route, step, rest } = parseHash();
   document.documentElement.lang = getLang();
   const s = session.state;
-  const counts = flow.data().counts;
   const bare = route === "welcome";
   shellRoot.hidden = bare;
   el("screen-welcome").hidden = !bare;
   if (bare) {
     welcome.render();
   } else {
-    side.innerHTML = sidebar({
+    const ctx: ShellContext = {
       route,
       step,
       state: s,
-      counts,
+      counts: flow.data().counts,
       staged: !flow.staging.empty,
       hasRows: (s.project?.counts().rawRows ?? 0) > 0,
       settingsTab: settingsScreen.currentTab,
-    });
+    };
+    side.innerHTML = sidebar(ctx);
     banner.innerHTML = s.sample ? sampleBanner(flow.guided) : "";
     status.innerHTML = s.error
       ? html`<div class="note err">${t("errorPrefix")}: ${s.error}</div>`
@@ -200,14 +218,11 @@ function render(): void {
     // a rule editor opened from Luokittelu is drawn over it: Asetukset shows only its drawer
     const ruleOverlay = route === "import" && step === "classify" && settingsScreen.ruleOverlay;
     if (ruleOverlay) el("screen-settings").hidden = false;
-    if (route === "overview") overview.render();
+    if (route === "overview") renderOverview();
     else if (route === "rows") rowsScreen.render();
     else if (route === "project") projectScreen.render();
     else if (route === "import") {
-      importScreen.render(
-        { route, step, state: s, counts, staged: !flow.staging.empty, hasRows: (s.project?.counts().rawRows ?? 0) > 0 },
-        rest,
-      );
+      importScreen.render(ctx, rest);
       if (ruleOverlay) settingsScreen.render();
     } else settingsScreen.render(location.hash.split("/")[2] ?? "", decodeURIComponent(location.hash.split("/")[3] ?? ""));
   }
@@ -220,9 +235,10 @@ window.addEventListener("hashchange", () => {
   render();
   window.scrollTo({ top: 0 });
 });
-// the charts are drawn for the page width: draw them again when it crosses the phone limit (rotating a phone). Only the Dashboard: other screens hold typed input.
-window.matchMedia(PHONE_QUERY).addEventListener("change", () => {
-  if (redrawOnPhoneChange(parseHash().route, document.activeElement)) overview.render();
+// the charts are drawn for the page width: draw them again when it changes enough to see in their text (a rotated phone, a
+// resized window). Only the Dashboard: other screens hold typed input.
+window.addEventListener("resize", () => {
+  if (Math.abs(chartWidth(CHART_WIDTH) - chartsAt) > 40 && redrawOnResize(parseHash().route, document.activeElement)) renderOverview();
 });
 reports.subscribe(() => render());
 flow.subscribe(() => render());
@@ -242,6 +258,8 @@ session.subscribe((s) => {
     // project restored by session.init keeps what this browser stored; every later change (open,
     // close, sample, new) clears it.
     reports.projectChanged(!restoring);
+    if (!restoring) overview.projectChanged();
+    rowsScreen.projectChanged();
     // a project from before the category list: its migration step waits on Asetukset > Luokat
     if (s.project && s.project.getSettings().categories === null)
       showToast(t("catMigrateTitle"), t("catMigrateToastBody"), { href: "#/settings/categories", label: t("catMigrateLink") }, "warn");

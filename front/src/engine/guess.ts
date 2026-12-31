@@ -1,6 +1,7 @@
 // Guesses a profile for an unknown file from its table: date column and format, amount column and
-// decimal separator, description and info columns. The wizard starts from the guess.
+// decimal separator, description and info columns. The file profile editor starts from the guess.
 import { parseAmount } from "./amounts";
+import { escapeRegex } from "./categorize";
 import { parseDate } from "./dates";
 import type { SourceProfile, Table } from "./types";
 
@@ -58,6 +59,57 @@ export function guessDecimal(vals: string[]): "," | "." {
   return dot > comma ? "." : ",";
 }
 
+type NumberFormat = Pick<SourceProfile, "decimalSeparator" | "thousandsSeparator">;
+
+/**
+ * The numbers of the values, without spaces and signs; none when one of them cannot be written in the
+ * format. `strict`: only as a program groups them (1.234, not 1234 or 007), to prove a new separator.
+ */
+function numbersIn(vals: string[], f: NumberFormat, strict: boolean): string[] {
+  const groups = `(\\${f.thousandsSeparator}\\d{3})*`;
+  const whole = strict ? `0|[1-9]\\d{0,2}${groups}` : `\\d*|\\d+${groups}`;
+  const form = new RegExp(`^(${whole})(\\${f.decimalSeparator}\\d+)?$`);
+  const numbers = vals.map((v) => v.replace(/[\s+\-\u2212\u2013]/g, "")).filter((v) => /^[\d.,']+$/.test(v));
+  return numbers.every((v) => form.test(v)) ? numbers : [];
+}
+
+/** True when the values show that they group thousands: 1.234,56 with "." as the thousands separator. */
+function groupsThousands(vals: string[], f: NumberFormat): boolean {
+  const numbers = numbersIn(vals, f, true);
+  const separated = numbers.filter((v) => v.includes(f.thousandsSeparator));
+  if (separated.length === 0) return false;
+  return (
+    // 1.234,56 or 1.234.567, or 1.234 beside 5,00
+    separated.some((v) => v.includes(f.decimalSeparator) || v.split(f.thousandsSeparator).length > 2) ||
+    numbers.some((v) => /[.,]\d{1,2}$/.test(v)) ||
+    // 2.000 beside 500: with three decimals the other would be 500.000, and with no closing zeros the first would be 2
+    (separated.some((v) => v.endsWith("0")) && numbers.some((v) => !/[.,]/.test(v)))
+  );
+}
+
+/**
+ * The number format of a column. A new thousands separator is there only when the values prove it:
+ * 1.234 alone can also be a number with three decimals. A format already chosen (`now`) stays when it
+ * has a thousands separator and every value can be written that way.
+ */
+function guessNumbers(vals: string[], now?: NumberFormat): NumberFormat {
+  if (now?.thousandsSeparator && now.thousandsSeparator !== now.decimalSeparator && numbersIn(vals, now, false).length)
+    return { decimalSeparator: now.decimalSeparator, thousandsSeparator: now.thousandsSeparator };
+  const grouped = (
+    [
+      { decimalSeparator: ",", thousandsSeparator: "." },
+      { decimalSeparator: ".", thousandsSeparator: "," },
+    ] as const
+  ).find((f) => groupsThousands(vals, f));
+  return grouped ?? { decimalSeparator: guessDecimal(vals), thousandsSeparator: "" };
+}
+
+/** The number format of the amounts in these columns (see guessNumbers); `now` when the columns hold nothing to judge by. */
+export function guessAmounts(table: Table, columns: string[], now: NumberFormat, keep = true): NumberFormat {
+  const vals = columns.flatMap((c) => values(table, table.headers.indexOf(c), Infinity));
+  return vals.length ? guessNumbers(vals, keep ? now : undefined) : now;
+}
+
 function pick(headers: string[], words: string[], usable: (i: number) => boolean, exclude: number[] = []): number {
   const ok = (i: number) => !exclude.includes(i) && usable(i);
   const norm = headers.map((h) => h.trim().toLowerCase());
@@ -74,20 +126,22 @@ function pick(headers: string[], words: string[], usable: (i: number) => boolean
   return headers.findIndex((_, i) => ok(i));
 }
 
-export interface ProfileGuess {
+interface ProfileGuess {
   columns: SourceProfile["columns"];
   dateFormats: string;
-  dayFirst: boolean;
   decimalSeparator: "," | ".";
+  thousandsSeparator: string;
 }
 
-export function guessProfile(table: Table): ProfileGuess {
+/** Guesses a profile from the file's columns and values; `now` is the number format in use (see guessNumbers). */
+export function guessProfile(table: Table, now?: NumberFormat): ProfileGuess {
   const { headers } = table;
   const dateFmt = headers.map((_, i) => guessDateFormat(values(table, i)));
   const dateCol = pick(headers, DATE_HEADER, (i) => dateFmt[i] !== null);
   const amountUsable = (i: number) => {
     const v = values(table, i);
-    return v.length > 0 && share(v, (x) => parseAmount(x, { decimalSeparator: guessDecimal(v) }) !== null) >= 0.9;
+    const format = guessNumbers(v, now);
+    return v.length > 0 && share(v, (x) => parseAmount(x, format) !== null) >= 0.9;
   };
   const amountCol = pick(headers, AMOUNT_HEADER, (i) => i !== dateCol && amountUsable(i), [dateCol]);
   const textUsable = (i: number) => values(table, i).length > 0 && !amountUsable(i) && dateFmt[i] === null;
@@ -97,7 +151,6 @@ export function guessProfile(table: Table): ProfileGuess {
     amountCol,
     descCol,
   ]);
-  const format = dateCol >= 0 ? (dateFmt[dateCol] ?? "%d.%m.%Y") : "%d.%m.%Y";
   return {
     columns: {
       date: headers[dateCol] ?? "",
@@ -105,9 +158,9 @@ export function guessProfile(table: Table): ProfileGuess {
       description: descCol >= 0 ? [headers[descCol]!] : [],
       info: infoCol >= 0 ? [headers[infoCol]!] : [],
     },
-    dateFormats: format,
-    dayFirst: !format.startsWith("%Y") && !format.startsWith("%m"),
-    decimalSeparator: amountCol >= 0 ? guessDecimal(values(table, amountCol)) : ",",
+    dateFormats: dateFmt[dateCol] ?? "%d.%m.%Y",
+    // every row: one value far down can show the thousands separator, or that there is none
+    ...guessNumbers(values(table, amountCol, Infinity), now),
   };
 }
 
@@ -116,5 +169,5 @@ export function patternFromFileName(fileName: string): string {
   const stem = fileName.replace(/\.[^.]+$/, "");
   const head = stem.split(/[_\- ]?\d/)[0] ?? stem;
   const base = head.length >= 3 ? head : stem;
-  return base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return escapeRegex(base);
 }

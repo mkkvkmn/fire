@@ -781,11 +781,6 @@ tr.total td {
   color: var(--fg-strong);
 }
 
-td.l1 {
-  padding-left: 34px;
-  color: var(--muted);
-}
-
 .clickable {
   cursor: pointer;
   border-bottom: 1px dashed transparent;
@@ -942,15 +937,14 @@ td input[type="radio"] {
   color: var(--pos);
 }
 
-.steps .sep {
-  width: 28px;
-  height: 1px;
-  background: var(--border-strong);
-}
-
 .mono {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: var(--fs-sm);
+}
+
+/* a file path in a link breaks anywhere, so it never widens a narrow page */
+a .mono {
+  overflow-wrap: anywhere;
 }
 
 .rule-form td:first-child {
@@ -4227,10 +4221,19 @@ details.mig-files summary {
     transform: rotate(360deg);
   }
 }
+/* the spinner takes the place of the button's icon */
+button[aria-busy="true"] .ic {
+  display: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation-duration: 2.4s;
   }
+}
+
+/* v2 move: a gap between the notes of the result */
+.mig-stats ~ .note + .note {
+  margin-top: 12px;
 }
 
 /* v2 move: the size of the difference, apart from the explanation */

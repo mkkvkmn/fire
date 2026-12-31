@@ -1,6 +1,6 @@
 // Tests for categorise, split, fix, targets, diff and duplicates (mirrors test_s_04 to test_s_10).
 import { describe, expect, it } from "vitest";
-import { categorizeRow, compileRules, decidedTransactions, matchingRules } from "./categorize";
+import { categorizeRow, compileRules, decidedTransactions } from "./categorize";
 import { diffLedger, isEmptyDiff } from "./diff";
 import { decisionKey, findPossibleDuplicates } from "./duplicates";
 import { applyFixes, fixOf } from "./fix";
@@ -124,7 +124,6 @@ describe("categorize", () => {
     const c = compileRules([rule({ id: "a", class: "x" }), rule({ id: "b", description: "prisma", class: "y" })]);
     expect(categorizeRow(c, { account: "", description: "Prisma", info: "", amount: 1 })?.ruleId).toBe("b");
     expect(categorizeRow(c, { account: "", description: "Lidl", info: "", amount: 1 })?.ruleId).toBe("a");
-    expect(matchingRules(c, { account: "", description: "Prisma", info: "", amount: 1 })).toEqual(["a", "b"]);
   });
 
   it("matches zero amounts and treats * as match-all", () => {
@@ -178,6 +177,15 @@ describe("categorize", () => {
     expect(categorizeRow(c, row("K-market Lidl 4"))).toBeNull();
   });
 
+  it("matches a stored rule with a repeat inside a repeat", () => {
+    const hit = (p: string, description: string) =>
+      categorizeRow(compileRules([rule({ id: "1", description: p })]), { account: "", description, info: "", amount: 1 }) !== null;
+    expect(hit("(\\w+\\s?)+oy", "Kaupan Kulma Oy")).toBe(true);
+    expect(hit("(\\w+-?)+market", "K-super-market")).toBe(true);
+    expect(hit("(\\d+)+", "Lasku 123")).toBe(true);
+    expect(hit("(.*)+", "Kioski")).toBe(true);
+  });
+
   it("takes text that is not a valid pattern as plain text, with no error", () => {
     const c = compileRules([rule({ id: "open", description: "EUR (Dist" })]);
     expect(categorizeRow(c, { account: "", description: "ETF eur (dist)", info: "", amount: 1 })?.ruleId).toBe("open");
@@ -194,6 +202,13 @@ describe("split", () => {
 
   it("keeps rows outside the split dates whole", () => {
     expect(splitParts("nordnet_salkkuraportti", "2023-05-31", splits, "mkk")).toEqual([{ owner: "mkk", share: 1, split: false }]);
+  });
+
+  it("splits rows on the first and the last day of the split", () => {
+    const owners = (date: string) => splitParts("nordnet_salkkuraportti", date, splits, "mkk").map((p) => p.owner);
+    expect(owners("2023-06-01")).toEqual(["mkk", "mrs. mkk"]);
+    expect(owners("2024-12-31")).toEqual(["mkk", "mrs. mkk"]);
+    expect(owners("2025-01-01")).toEqual(["mkk"]);
   });
 
   it("splits rows within the dates between owners (pytest values)", () => {
@@ -298,6 +313,7 @@ describe("targets", () => {
     expect(monthEnds("2023-01-01", "2023-03-31")).toEqual(["2023-01-31", "2023-02-28", "2023-03-31"]);
     expect(monthEnds("2023-01-15", "2023-02-27")).toEqual(["2023-01-31"]);
     expect(monthEnds("2024-02-01", "2024-02-29")).toEqual(["2024-02-29"]);
+    expect(monthEnds("", "2024-03-31")).toEqual([]);
   });
 
   it("builds target rows (pytest values)", () => {

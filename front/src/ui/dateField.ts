@@ -1,6 +1,7 @@
 // Date fields in the user's language. The browser's own date input shows its own locale's format
 // (12/31/2026 in an English browser), so in Finnish the field is text in the Finnish form 31.12.2026.
 // Values in and out are ISO dates (YYYY-MM-DD).
+import { isoDate } from "../engine/dates";
 import { html, raw } from "./html";
 import { getLang } from "./texts";
 
@@ -19,11 +20,8 @@ export function dateField(iso: string, attrs: string): string {
 /** The ISO date a field holds (31.12.2026, 31.12.26 is not accepted, 2026-12-31), or null. */
 export function parseDateField(text: string): string | null {
   const s = text.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(s);
-  if (!m) return null;
-  const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const date = new Date(Date.UTC(y, mo - 1, d));
-  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
-  return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (iso) return isoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const fi = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(s);
+  return fi ? isoDate(Number(fi[3]), Number(fi[2]), Number(fi[1])) : null;
 }

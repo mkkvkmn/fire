@@ -4,7 +4,7 @@ import { parseAmount } from "./amounts";
 import { parseDate } from "./dates";
 import type { NormalizedFields, SourceProfile } from "./types";
 
-/** Defaults for a new profile; callers override what the wizard sets. */
+/** Defaults for a new profile; callers override what they know. */
 export function defaultProfile(overrides: Partial<SourceProfile> & Pick<SourceProfile, "id" | "name">): SourceProfile {
   return {
     filePattern: "",
@@ -14,7 +14,6 @@ export function defaultProfile(overrides: Partial<SourceProfile> & Pick<SourcePr
     skipRows: 0,
     sheet: "",
     dateFormats: "%d.%m.%Y",
-    dayFirst: true,
     decimalSeparator: ",",
     thousandsSeparator: "",
     sign: { kind: "asis" },
@@ -37,7 +36,7 @@ export function matchProfile(fileName: string, profiles: SourceProfile[]): Sourc
   });
 }
 
-export function concatColumns(columns: Record<string, string>, names: string[], separator: string): string {
+function concatColumns(columns: Record<string, string>, names: string[], separator: string): string {
   // Values are kept as exported (Python kept trailing spaces too); empty ones are skipped.
   return names
     .map((n) => columns[n] ?? "")

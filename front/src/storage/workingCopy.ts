@@ -2,7 +2,7 @@
 // as fallback), so a closed tab does not lose work. It never leaves the machine.
 import { idbDelete, idbGet, idbSet } from "./idb";
 
-export interface WorkingCopyMeta {
+interface WorkingCopyMeta {
   /** Name of the project file this copy belongs to, "" for a new unsaved project. */
   fileName: string;
   /** True when the copy has changes not yet saved to the project file. */
@@ -40,6 +40,10 @@ async function opfsRead(dir: FileSystemDirectoryHandle, name: string): Promise<F
   }
 }
 
+async function opfsRemove(dir: FileSystemDirectoryHandle): Promise<void> {
+  for (const name of [DATA, META]) await dir.removeEntry(name).catch(() => undefined);
+}
+
 export async function saveWorkingCopy(bytes: Uint8Array, meta: WorkingCopyMeta): Promise<void> {
   const dir = await opfsDir();
   if (dir) {
@@ -51,6 +55,8 @@ export async function saveWorkingCopy(bytes: Uint8Array, meta: WorkingCopyMeta):
   }
   await idbSet(DATA, bytes);
   await idbSet(META, meta);
+  // loadWorkingCopy takes the private files first: an older copy there would come back
+  if (dir) await opfsRemove(dir);
 }
 
 export async function loadWorkingCopy(): Promise<{ bytes: Uint8Array; meta: WorkingCopyMeta } | null> {
@@ -68,9 +74,7 @@ export async function loadWorkingCopy(): Promise<{ bytes: Uint8Array; meta: Work
 
 export async function clearWorkingCopy(): Promise<void> {
   const dir = await opfsDir();
-  if (dir) {
-    for (const name of [DATA, META]) await dir.removeEntry(name).catch(() => undefined);
-  }
+  if (dir) await opfsRemove(dir);
   await idbDelete(DATA).catch(() => undefined);
   await idbDelete(META).catch(() => undefined);
 }

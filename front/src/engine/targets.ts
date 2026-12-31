@@ -7,6 +7,7 @@ export function monthEnds(start: string, end: string): string[] {
   const out: string[] = [];
   let y = Number(start.slice(0, 4));
   let m = Number(start.slice(5, 7));
+  if (!y || !m) return out; // a target whose start is not filled in yet
   for (;;) {
     const d = monthEnd(y, m);
     if (d > end) break;
@@ -21,7 +22,7 @@ export function monthEnds(start: string, end: string): string[] {
 }
 
 /** A target row's id. A rename of its category or its member rebuilds it (withTargetId). */
-export function targetRowId(t: Pick<Target, "name" | "owner" | "class" | "category" | "subCategory">, month: string): string {
+function targetRowId(t: Pick<Target, "name" | "owner" | "class" | "category" | "subCategory">, month: string): string {
   return ["target", t.name, t.owner, t.class, t.category, t.subCategory, month].join(":");
 }
 

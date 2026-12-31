@@ -2,23 +2,20 @@
 // "Reference values for tests").
 import { describe, expect, it } from "vitest";
 import { runSample } from "../engine/testing/sampleData";
-import { flowTotals, flowTree, monthlySeries } from "./flows";
+import type { LedgerRow } from "../engine/types";
+import { flowTree } from "./flows";
 import {
-  ansiotulot,
   avg12,
-  change12,
   kassaVuosina,
   menot,
   Model,
   nettovarallisuus,
   osinkotulot,
-  paaomatulot,
   saasto,
   saastoPct,
   sijoitusvarallisuus,
   snapshotMonth,
   tulot,
-  lastYear,
   balance,
   lastInvestmentMonth,
 } from "./measures";
@@ -48,13 +45,11 @@ describe("periods", () => {
 
 describe("Yhteenveto", () => {
   it.each([
-    [Y23, 37653, 37200, 452, 13415, 24238, 64],
-    [Y24, 37527, 37000, 527, 5522, 32005, 85],
-    [ALL, 75180, 74200, 980, 18937, 56244, 75],
-  ])("matches the report for %o", (p, t, a, po, me, s, pct) => {
+    [Y23, 37653, 13415, 24238, 64],
+    [Y24, 37527, 5522, 32005, 85],
+    [ALL, 75180, 18937, 56244, 75],
+  ])("matches the report for %o", (p, t, me, s, pct) => {
     expect(r0(tulot(m, p))).toBe(t);
-    expect(r0(ansiotulot(m, p))).toBe(a);
-    expect(r0(paaomatulot(m, p))).toBe(po);
     expect(r0(menot(m, p))).toBe(me);
     expect(r0(saasto(m, p))).toBe(s);
     expect(r0((saastoPct(m, p) ?? 0) * 100)).toBe(pct);
@@ -70,21 +65,19 @@ describe("Yhteenveto", () => {
 });
 
 describe("Tulot and Menot", () => {
-  it("12-month averages and their change", () => {
+  it("12-month averages", () => {
     expect(r0(avg12(m, "2024-12", tulot))).toBe(3127);
     expect(r0(avg12(m, "2024-12", menot))).toBe(460);
     expect(r0(avg12(m, "2024-01", menot))).toBe(1034);
-    expect(r0(change12(m, "2024-12", menot))).toBe(-658);
+    expect(r0(avg12(m, "2023-12", menot))).toBe(1118);
   });
 
   it("builds the Menot hierarchy for 2024", () => {
     const tree = flowTree(m, "menot", Y24);
     const ruoka = tree.find((n) => n.label === "ruoka")!;
     expect(r0(ruoka.amount)).toBe(5522);
-    expect(ruoka.share).toBe(1);
-    expect(r0(ruoka.change12)).toBe(-545);
     const leaves = ruoka.children.find((n) => n.label === "ruoka")!.children;
-    expect(leaves.filter((n) => !n.inactive).map((n) => [n.label, r0(n.amount), r0(n.avg12)])).toEqual([
+    expect(leaves.filter((n) => !n.inactive).map((n) => [n.label, r0(n.amount), r0(avg12(n.model, "2024-12", menot))])).toEqual([
       ["Prisma", 5500, 458],
       ["S-MARKET", 22, 2],
     ]);
@@ -97,21 +90,40 @@ describe("Tulot and Menot", () => {
     expect(monthsBack({ from: "2024-01", to: "2024-10" })).toBe(12);
     expect(monthsBack({ from: "2024-01", to: "2025-01" })).toBe(24);
     expect(monthsBack({ from: "2023-01", to: "2024-12" })).toBe(24);
-    expect(r0(flowTotals(m, "menot", Y24).change12)).toBe(-658);
   });
 
-  it("monthly series against the previous year", () => {
-    const s = monthlySeries(m, menot, Y24);
-    expect(s.map((x) => r0(x.value))).toEqual([22, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500]);
-    expect(r0(s[0]!.lastYear)).toBe(1025);
-    expect(r0(s[11]!.avg12)).toBe(460);
+  it("reads each row a few times, however many payees a category has", () => {
+    let reads = 0;
+    const row = (i: number): LedgerRow => ({
+      ...m.rows[0]!,
+      month: `2024-${String((i % 12) + 1).padStart(2, "0")}`,
+      category: "ruoka",
+      subCategory: "",
+      description: `Kauppa ${i % 9_600}`,
+      amount: -1,
+      get class() {
+        reads++;
+        return "menot";
+      },
+    });
+    const flat = new Model(Array.from({ length: 10_000 }, (_, i) => row(i)));
+    const [ruoka] = flowTree(flat, "menot", Y24);
+    expect(ruoka!.children).toHaveLength(9_600);
+    expect(ruoka!.children.reduce((s, n) => s + avg12(n.model, "2024-12", menot)!, 0)).toBeCloseTo(10_000 / 12, 6);
+    expect(reads).toBeLessThan(20 * 10_000);
+  });
+
+  it("spending month by month", () => {
+    const month = (x: string) => r0(menot(m, { from: x, to: x }));
+    expect(monthsBetween(Y24.from, Y24.to).map(month)).toEqual([22, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500]);
+    expect(month("2023-01")).toBe(1025);
   });
 });
 
 describe("Osingot", () => {
   it("dividends this year and last year; 12kk ka over the months with data", () => {
     expect(r0(osinkotulot(m, Y24))).toBe(527);
-    expect(r0(lastYear(m, Y24, osinkotulot))).toBe(452);
+    expect(r0(osinkotulot(m, Y23))).toBe(452);
     expect(r0(avg12(m, "2024-12", osinkotulot))).toBe(44);
   });
 });

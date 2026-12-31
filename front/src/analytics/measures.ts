@@ -9,7 +9,7 @@
 // - Balances (varat, velat) are snapshots: the sum of the rows in the last month of the period
 //   that has actual rows. Target rows do not move that month.
 import type { LedgerRow } from "../engine/types";
-import { addMonths, monthsBetween, shiftPeriod, window12, type Period } from "./period";
+import { monthsBetween, window12, type Period } from "./period";
 
 export interface RowFilter {
   class?: string;
@@ -47,12 +47,12 @@ export class Model {
   readonly lastMonth: string;
   private readonly byMonth = new Map<string, LedgerRow[]>();
   /** Months with any actual row, all owners: the denominator of the 12-month averages. */
-  private readonly coverage = new Set<string>();
+  private coverage: ReadonlySet<string>;
 
   constructor(ledger: LedgerRow[], owner = "") {
     this.owners = [...new Set(ledger.map((r) => r.owner))].sort();
     const actual = ledger.filter((r) => r.rowType === "Actual");
-    for (const r of actual) this.coverage.add(r.month);
+    this.coverage = new Set(actual.map((r) => r.month));
     this.rows = actual.filter((r) => owner === "" || r.owner === owner);
     this.targets = ledger.filter((r) => r.rowType === "Target" && (owner === "" || r.owner === owner));
     for (const r of this.rows) {
@@ -63,6 +63,13 @@ export class Model {
     const months = [...this.byMonth.keys()].sort();
     this.firstMonth = months[0] ?? "";
     this.lastMonth = months.at(-1) ?? "";
+  }
+
+  /** A model of some of this model's rows: a measure reads only them, and an average divides by the same months. */
+  only(rows: LedgerRow[]): Model {
+    const m = new Model(rows);
+    m.coverage = this.coverage;
+    return m;
   }
 
   rowsIn(p: Period, f: RowFilter = {}): LedgerRow[] {
@@ -95,15 +102,8 @@ export const tulot: Measure = (m, p, f = {}) => m.sum(p, { ...f, class: "tulot" 
 export const menot: Measure = (m, p, f = {}) => -m.sum(p, { ...f, class: "menot" });
 /** `Säästö`. */
 export const saasto: Measure = (m, p, f = {}) => tulot(m, p, f) - menot(m, p, f);
-/** `Ansiotulot`. */
-export const ansiotulot: Measure = (m, p) => tulot(m, p, { category: "ansiotulot" });
-/** `Pääomatulot`. */
-export const paaomatulot: Measure = (m, p) => tulot(m, p, { category: "pääomatulot" });
 /** `Osinkotulot`: sub-category osinkotulot in any class. */
 export const osinkotulot: Measure = (m, p, f = {}) => m.sum(p, { ...f, subCategory: "osinkotulot" });
-/** `Pois (summa)`. */
-export const pois: Measure = (m, p, f = {}) => m.sum(p, { ...f, class: "pois" });
-
 /** `Säästö %`: DIVIDE, so null when there is no income. */
 export function saastoPct(m: Model, p: Period): number | null {
   const t = tulot(m, p);
@@ -111,7 +111,7 @@ export function saastoPct(m: Model, p: Period): number | null {
 }
 
 /** DIVIDE(a, b): null for a zero divisor. */
-export function divide(a: number, b: number): number | null {
+function divide(a: number, b: number): number | null {
   return b === 0 ? null : a / b;
 }
 
@@ -119,18 +119,6 @@ export function divide(a: number, b: number): number | null {
 export function avg12(m: Model, month: string, measure: Measure, f?: RowFilter): number | null {
   const w = window12(month);
   return divide(measure(m, w, f), m.coveredMonths(w));
-}
-
-/** `X (-1V)`: the same measure a year earlier. */
-export function lastYear(m: Model, p: Period, measure: Measure, f?: RowFilter): number {
-  return measure(m, shiftPeriod(p, -12), f);
-}
-
-/** `X 12kk muutos`: 12kk ka now minus 12kk ka a year earlier. */
-export function change12(m: Model, month: string, measure: Measure, f?: RowFilter): number | null {
-  const now = avg12(m, month, measure, f);
-  const before = avg12(m, addMonths(month, -12), measure, f);
-  return now === null || before === null ? null : now - before;
 }
 
 // ---- balances
@@ -182,7 +170,7 @@ export function lastInvestmentMonth(m: Model): string | null {
 }
 
 /** One named target in a period: its goal and the actual amount of the rows it covers. */
-export interface TargetProgress {
+interface TargetProgress {
   name: string;
   /** Sum of the target's monthly amounts in the period (income +, spending -). */
   goal: number;

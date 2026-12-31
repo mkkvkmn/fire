@@ -5,7 +5,7 @@ import { assignIds } from "./ids";
 import { getPreprocessor } from "./preprocessors";
 import { isEmptyRow, missingColumns, normalizeRow } from "./profiles";
 import { isXlsxName, parseCsv, parseXlsx } from "./tables";
-import type { SourceProfile, SourceRow, Table } from "./types";
+import type { NormalizedFields, SourceProfile, SourceRow, Table } from "./types";
 
 export function readTable(fileName: string, bytes: Uint8Array, profile: SourceProfile): Table {
   if (profile.preprocessor) {
@@ -15,6 +15,11 @@ export function readTable(fileName: string, bytes: Uint8Array, profile: SourcePr
   }
   if (isXlsxName(fileName)) return parseXlsx(bytes, { sheet: profile.sheet, skipRows: profile.skipRows });
   return parseCsv(decodeText(bytes, profile.encoding), { delimiter: profile.delimiter, skipRows: profile.skipRows });
+}
+
+/** True when a row's date or amount did not parse: it is stored, but it is not in the ledger. */
+export function isUnreadable(fields: NormalizedFields): boolean {
+  return fields.date === null || fields.amount === null;
 }
 
 export function tableRecords(table: Table): Record<string, string>[] {
@@ -27,20 +32,21 @@ export interface RowProblem {
   problem: "date" | "amount";
 }
 
-export interface ReadResult {
+interface ReadResult {
   rows: SourceRow[];
   /** Rows recognised as already in the project (overlapping export). */
   alreadyImported: SourceRow[];
   /** Rows whose date or amount did not parse. They are kept in rows too, for Review. */
   problems: RowProblem[];
+  /** The id of every row, new or already imported, in the order of the file. */
+  txIds: string[];
 }
 
 export function readSourceRows(
   fileName: string,
   table: Table,
   profile: SourceProfile,
-  existing: ReadonlyMap<string, number> = new Map(),
-  opts: { forceAdd?: boolean } = {},
+  existing: ReadonlyMap<string, readonly string[]> = new Map(),
 ): ReadResult {
   const missing = missingColumns(table.headers, profile);
   if (missing.length > 0) {
@@ -52,7 +58,6 @@ export function readSourceRows(
   const ids = assignIds(
     records.map((r) => ({ account: r.fields.account, columns: r.columns })),
     existing,
-    opts,
   );
   const rows: SourceRow[] = [];
   const alreadyImported: SourceRow[] = [];
@@ -75,12 +80,5 @@ export function readSourceRows(
     else if (r.fields.amount === null) problems.push({ index: i, columns: r.columns, problem: "amount" });
     rows.push(row);
   });
-  return { rows, alreadyImported, problems };
-}
-
-/** Counts of rows per content hash, the `existing` input of readSourceRows. */
-export function hashCounts(rows: SourceRow[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (const r of rows) m.set(r.contentHash, Math.max(m.get(r.contentHash) ?? 0, r.occurrence));
-  return m;
+  return { rows, alreadyImported, problems, txIds: ids.map((id) => id.txId) };
 }

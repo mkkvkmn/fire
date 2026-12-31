@@ -4,7 +4,7 @@
 import type { Table } from "../types";
 import { nordnetPortfolio } from "./nordnet_portfolio";
 
-export interface Preprocessor {
+interface Preprocessor {
   id: string;
   name: string;
   run: (bytes: Uint8Array) => Table;

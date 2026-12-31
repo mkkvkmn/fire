@@ -5,7 +5,7 @@ import { locale } from "./texts";
 /** U+2212. Intl writes it in Finnish but a hyphen in English; one glyph keeps signed columns even in both. */
 const MINUS = "−";
 
-export interface NumberOptions {
+interface NumberOptions {
   /** Decimals: fixed, or at most this many with `trim`. */
   digits?: number;
   /** A change: "+" before a rise and "−" before a fall; a change that rounds to zero has no sign. */

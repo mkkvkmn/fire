@@ -12,7 +12,7 @@ export interface DuplicateCandidate {
   existing: SourceRow[];
 }
 
-export function duplicateKey(r: SourceRow): string | null {
+function duplicateKey(r: SourceRow): string | null {
   const f = r.fields;
   if (f.date === null || f.amount === null || f.amount === 0) return null;
   return JSON.stringify([f.account, f.date, Math.round(f.amount * 100), f.description.toLowerCase()]);

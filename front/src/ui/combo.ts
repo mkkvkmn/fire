@@ -5,6 +5,9 @@ import { html, raw } from "./html";
 import { icon } from "./icons";
 import { fmt, t } from "./texts";
 
+const LIST_ID = "combo-list-open";
+const ACTIVE_ID = "combo-option-active";
+
 /** Markup of one combo. `name` identifies it for the options callback. */
 export function combo(
   name: string,
@@ -33,7 +36,7 @@ export interface ComboOption {
   hint?: string;
 }
 
-export interface ComboSource {
+interface ComboSource {
   /** Options for a combo, given the element it sits in (to read neighbouring fields). */
   options(name: string, el: HTMLElement): (string | ComboOption)[];
   /** Label of what is added: "kategoria", "alakategoria". */
@@ -63,6 +66,17 @@ function place(input: HTMLInputElement, list: HTMLElement): void {
   list.style.top = up ? "auto" : `${r.bottom + 4}px`;
   list.style.bottom = up ? `${window.innerHeight - r.top + 4}px` : "auto";
   list.style.maxHeight = `${Math.max(120, Math.min(240, up ? above : below))}px`;
+}
+
+/** Marks the option the arrow keys are on, for the eye and for a screen reader; -1: none. The ids are on the open list only. */
+export function markActive(input: HTMLElement, options: HTMLElement[], active: number): void {
+  options.forEach((o, i) => {
+    o.classList.toggle("active", i === active);
+    if (i === active) o.id = ACTIVE_ID;
+    else o.removeAttribute("id");
+  });
+  if (options[active]) input.setAttribute("aria-activedescendant", ACTIVE_ID);
+  else input.removeAttribute("aria-activedescendant");
 }
 
 let following = false;
@@ -115,12 +129,18 @@ export function bindCombos(root: HTMLElement, source: ComboSource): void {
     list.hidden = false;
     place(input, list);
     input.setAttribute("aria-expanded", "true");
+    list.id = LIST_ID;
+    input.setAttribute("aria-controls", LIST_ID);
     active = -1;
+    markActive(input, [], active);
   };
   const close = (input: HTMLInputElement) => {
     const { list } = parts(input);
     list.hidden = true;
     input.setAttribute("aria-expanded", "false");
+    list.removeAttribute("id");
+    input.removeAttribute("aria-controls");
+    markActive(input, [...list.querySelectorAll<HTMLElement>("[data-pick]")], -1);
   };
   const pick = (input: HTMLInputElement, value: string) => {
     input.value = value;
@@ -186,7 +206,7 @@ export function bindCombos(root: HTMLElement, source: ComboSource): void {
       e.preventDefault();
       if (list.hidden) render(input, false);
       active = Math.max(0, Math.min(opts.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
-      opts.forEach((o, i) => o.classList.toggle("active", i === active));
+      markActive(input, opts, active);
     } else if (e.key === "Enter" && !list.hidden) {
       e.preventDefault();
       const q = input.value.trim().toLowerCase();

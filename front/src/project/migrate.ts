@@ -36,18 +36,26 @@ export interface V2Found {
 
 const NORDNET_PREPROCESSED = "nordnet_salkkuraportti_preprocessed.csv";
 
-const V2_PATHS = [
-  /(^|\/)source_file_reader\/[^/]+\.ya?ml$/,
-  /(^|\/)data_processing\/(categories|splits|targets|fixes)\.csv$/,
-  /(^|\/)source_files\/[^/]+$/,
-  /(^|\/)source_files\/for_preprocessors\/nordnet\/nordnet_salkkuraportti\.csv$/,
-  /(^|\/)final\/final_data\.csv$/,
+/** The files the migration reads, and the role of each. */
+const V2_PATHS: [RegExp, Exclude<keyof V2Found, "skipped">][] = [
+  [/(^|\/)source_file_reader\/[^/]+\.ya?ml$/, "profiles"],
+  [/(^|\/)data_processing\/categories\.csv$/, "categories"],
+  [/(^|\/)data_processing\/splits\.csv$/, "splits"],
+  [/(^|\/)data_processing\/targets\.csv$/, "targets"],
+  [/(^|\/)data_processing\/fixes\.csv$/, "fixes"],
+  [/(^|\/)source_files\/(?!\.gitkeep$)[^/]+$/, "sources"],
+  [/(^|\/)source_files\/for_preprocessors\/nordnet\/nordnet_salkkuraportti\.csv$/, "nordnetRaw"],
+  [/(^|\/)final\/final_data\.csv$/, "finalData"],
 ];
+
+function v2Role(path: string) {
+  const p = path.replace(/\\/g, "/").toLowerCase();
+  return V2_PATHS.find(([re]) => re.test(p))?.[1];
+}
 
 /** True for a path the migration reads; only those files are opened (never .env or code). */
 export function isV2Path(path: string): boolean {
-  const p = path.replace(/\\/g, "/").toLowerCase();
-  return V2_PATHS.some((re) => re.test(p)) && !p.endsWith("/.gitkeep");
+  return v2Role(path) !== undefined;
 }
 
 /** Sorts the picked files into v2 roles by their path (the folders may sit anywhere in the pick). */
@@ -64,17 +72,10 @@ export function findV2Files(files: PickedFile[]): V2Found {
     skipped: 0,
   };
   for (const f of files) {
-    const p = f.path.replace(/\\/g, "/");
-    const lower = p.toLowerCase();
-    if (/(^|\/)source_file_reader\/[^/]+\.ya?ml$/.test(lower)) out.profiles.push(f);
-    else if (/(^|\/)data_processing\/categories\.csv$/.test(lower)) out.categories = f;
-    else if (/(^|\/)data_processing\/splits\.csv$/.test(lower)) out.splits = f;
-    else if (/(^|\/)data_processing\/targets\.csv$/.test(lower)) out.targets = f;
-    else if (/(^|\/)data_processing\/fixes\.csv$/.test(lower)) out.fixes = f;
-    else if (/(^|\/)source_files\/for_preprocessors\/nordnet\/nordnet_salkkuraportti\.csv$/.test(lower)) out.nordnetRaw = f;
-    else if (/(^|\/)source_files\/[^/]+$/.test(lower) && !lower.endsWith("/.gitkeep")) out.sources.push(f);
-    else if (/(^|\/)final\/final_data\.csv$/.test(lower)) out.finalData = f;
-    else out.skipped++;
+    const role = v2Role(f.path);
+    if (role === undefined) out.skipped++;
+    else if (role === "profiles" || role === "sources") out[role].push(f);
+    else out[role] = f;
   }
   out.profiles.sort((a, b) => a.path.localeCompare(b.path));
   out.sources.sort((a, b) => a.path.localeCompare(b.path));
@@ -91,14 +92,14 @@ export interface MigrateOptions {
   useNordnet: boolean;
 }
 
-export interface MigratedFile {
+interface MigratedFile {
   name: string;
   profile: string | null;
   rows: number;
   problems: number;
 }
 
-export interface ParityMonth {
+interface ParityMonth {
   month: string;
   cls: string;
   v2: number;
@@ -132,7 +133,7 @@ export interface ParityCause {
 }
 
 /** One field of a v2 rule that does not match a v3 row, with that row's value on both sides. */
-export interface RuleMiss {
+interface RuleMiss {
   field: "account" | "description" | "info" | "amount";
   pattern: string;
   v2: string;
@@ -159,6 +160,8 @@ export interface MigrateResult {
   rules: number;
   splits: number;
   targets: number;
+  /** Lines of the split and target files that could not be read, each with its file's name first. */
+  unread: string[];
   files: MigratedFile[];
   fixesMapped: number;
   fixesUnmatched: number;
@@ -183,7 +186,7 @@ function step<T>(file: PickedFile, fn: () => T): T {
     return fn();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(`${file.path}: ${msg}`);
+    throw new Error(`${file.path}: ${msg}`, { cause: e });
   }
 }
 const base = (path: string) => path.split("/").pop() ?? path;
@@ -200,9 +203,10 @@ export function migrateV2(project: Project, found: V2Found, opts: MigrateOptions
     );
   }
   const rules = found.categories ? step(found.categories, () => rulesFromV2Csv(text(found.categories))) : [];
-  if (found.categories) step(found.categories, () => compileRules(rules));
-  const splits = found.splits ? step(found.splits, () => splitsFromV2Csv(text(found.splits))) : [];
-  const targets = opts.useTargets && found.targets ? step(found.targets, () => targetsFromV2Csv(text(found.targets))) : [];
+  const badSplits: string[] = [];
+  const badTargets: string[] = [];
+  const splits = found.splits ? step(found.splits, () => splitsFromV2Csv(text(found.splits), badSplits)) : [];
+  const targets = opts.useTargets && found.targets ? step(found.targets, () => targetsFromV2Csv(text(found.targets), badTargets)) : [];
   project.setProfiles(profiles);
   project.setRules(rules);
   project.setSplits(splits);
@@ -244,6 +248,7 @@ export function migrateV2(project: Project, found: V2Found, opts: MigrateOptions
     rules: rules.length,
     splits: splits.length,
     targets: targets.length,
+    unread: [...badSplits.map((l) => `splits.csv: ${l}`), ...badTargets.map((l) => `targets.csv: ${l}`)],
     files,
     fixesMapped: mapping.fixes.length,
     fixesUnmatched: mapping.unmatched.length,
@@ -321,13 +326,14 @@ function markMissing(
 const samples = new WeakMap<ParityCause, { v2: Fields; v3: Fields }>();
 
 /** Sums by month and class in v3's ledger and in final_data.csv; the pairs that differ by a cent or more. */
-export function compareWithFinalData(
+function compareWithFinalData(
   ledger: LedgerRow[],
   finalCsv: string,
   /** v2 file name to v3's, for a file v2 read through its own preprocessor. */
   fileAlias: Record<string, string> = {},
 ): NonNullable<MigrateResult["parity"]> {
-  const t = parseCsv(finalCsv, { delimiter: "," });
+  // a cut file would only show as a false difference
+  const t = parseCsv(finalCsv, { delimiter: ",", maxRows: Infinity });
   const col = (name: string) => t.headers.indexOf(name);
   const [iDate, iClass, iAmount] = [col("date"), col("class"), col("amount")];
   const sums = new Map<string, { v2: number; v3: number }>();
@@ -465,7 +471,7 @@ function parityCauses(v2rows: Side[], ledger: LedgerRow[]): ParityCause[] {
 }
 
 /** The folder a v2 file belongs to: its config folder (above source_file_reader or data_processing) or its data folder (above source_files or final). */
-export function v2Root(path: string): { kind: "config" | "data"; root: string } | null {
+function v2Root(path: string): { kind: "config" | "data"; root: string } | null {
   const p = path.replace(/\\/g, "/");
   const c = /^(.*?)\/?(?:source_file_reader|data_processing)\/[^/]+$/i.exec(p);
   if (c) return { kind: "config", root: c[1] ?? "" };

@@ -5,7 +5,7 @@ fire (FiRe, Financial Independence, Retire Early) is a personal finance tracker.
 ## Product rules
 
 - **No backend, no accounts.** The site is plain static files.
-- **Data never leaves the browser.** All processing happens in the tab. The page's content security policy has `connect-src 'none'`, so it cannot make network requests after load. Never add code that fetches, posts or beacons anything.
+- **Data never leaves the browser.** All processing happens in the tab. The page's content security policy has `connect-src 'none'`, so it makes no network requests after load. Never add code that fetches, posts or beacons anything.
 - **Storage is one portable project file** (`*.fire.sqlite`, SQLite through sql.js) on the user's own machine, plus a working copy in the browser's private origin storage.
 - The repo is public. Every file must be fit to publish: no personal data, no secrets.
 
