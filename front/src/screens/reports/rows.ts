@@ -1,7 +1,7 @@
 // Tapahtumat: the ledger rows behind any number, with the shared report bar, category filters,
 // free-text search over every source column, CSV export of the shown rows, and an editor under a
 // row to correct its transaction.
-import { matches, type RowFilter } from "../../analytics/measures";
+import { classTotals, matches, snapshotMonth, type RowFilter } from "../../analytics/measures";
 import type { Period } from "../../analytics/period";
 import type { ReportState } from "../../app/reportState";
 import type { Session } from "../../app/session";
@@ -31,15 +31,15 @@ import { dateField, parseDateField } from "../../ui/dateField";
 import { ask } from "../../ui/dialog";
 import { downloadFile } from "../../storage/projectFile";
 import { formatCount, formatDate, formatInput, formatMoney, formatPercent } from "../../ui/format";
-import { CLASSES, CLASS_LABEL, classification } from "../../ui/classification";
+import { CLASSES, CLASS_LABEL, classTag, classification, uncategorisedTag } from "../../ui/classification";
 import { html, option, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon } from "../../ui/icons";
 import { PeriodPicker } from "../../ui/periodPicker";
 import { refocusShowMore, showMoreFoot } from "../../ui/showMore";
 import { keepTableRoles } from "../../ui/tableRoles";
-import { fmt, t, type TextKey } from "../../ui/texts";
-import { bindFilterBar, reportBar } from "./common";
+import { fmt, plural, t, type TextKey } from "../../ui/texts";
+import { bindFilterBar, mmyyyy, reportBar } from "./common";
 
 const PAGE = 200;
 
@@ -95,7 +95,8 @@ export function filterRows(
     sort: { key: SortKey; desc: boolean };
   },
 ): LedgerRow[] {
-  const q = o.query.trim().toLowerCase();
+  // one form for a letter in the search and in the rows, as in rule matching ("ä" as one character or as "a" and a mark)
+  const q = o.query.trim().normalize("NFC").toLowerCase();
   const found = (r: LedgerRow) => {
     const own = [
       r.date,
@@ -111,6 +112,7 @@ export function filterRows(
       String(r.amount),
     ]
       .join(" ")
+      .normalize("NFC")
       .toLowerCase();
     return own.includes(q) || (o.sources.get(r.txId) ?? "").includes(q);
   };
@@ -124,6 +126,32 @@ export function filterRows(
       // rows that tie stay newest first
       return (o.sort.desc ? -c : c) || b.date.localeCompare(a.date) || a.rowId.localeCompare(b.rowId);
     });
+}
+
+/**
+ * The row count and the totals of the shown rows, one per class in the order of the class filter,
+ * rows with no class last. One total of all rows would add month-end balances to the money that
+ * moved. A balance class shows the shown rows' balance at `balanceMonth` (the Dashboard's month for
+ * the period), with the month; with no shown row in that month it has no total.
+ */
+export function classTotalsLine(rows: readonly LedgerRow[], balanceMonth: string): string {
+  const place = (cls: string) =>
+    cls === "" ? CLASSES.length + 1 : ((i) => (i < 0 ? CLASSES.length : i))((CLASSES as readonly string[]).indexOf(cls));
+  const totals = classTotals(rows, balanceMonth).sort((a, b) => place(a.class) - place(b.class));
+  return html`<div class="class-totals small muted">
+    <span>${plural(rows.length, "nRowsOne", "nRows", { n: formatCount(rows.length) })}</span>
+    ${raw(
+      totals
+        .map(
+          (c) =>
+            html`<span
+              >${raw(c.class ? classTag(c.class) : uncategorisedTag())}<b class="num">${formatMoney(c.total)}</b
+              >${c.month ? ` ${mmyyyy(c.month)}` : ""}</span
+            >`,
+        )
+        .join(""),
+    )}
+  </div>`;
 }
 
 export class RowsScreen {
@@ -229,7 +257,9 @@ export class RowsScreen {
     const s = this.session.state;
     if (!s.project) return new Map();
     if (this.sourceText?.revision !== s.revision) {
-      const map = new Map(s.project.getSourceRows().map((r) => [r.txId, Object.values(r.columns).join(" ").toLowerCase()]));
+      const map = new Map(
+        s.project.getSourceRows().map((r) => [r.txId, Object.values(r.columns).join(" ").normalize("NFC").toLowerCase()]),
+      );
       this.sourceText = { revision: s.revision, map };
     }
     return this.sourceText.map;
@@ -281,7 +311,6 @@ export class RowsScreen {
     const { rows, period: p, filter } = res;
     this.picker.set(p.from, p.to);
     const drill = this.state.drill;
-    const total = rows.reduce((s, r) => s + r.amount, 0);
     const inPeriod = m.rows.filter((r) => r.month >= p.from && r.month <= p.to);
     const values = (key: "class" | "category" | "subCategory") =>
       [...new Set(inPeriod.filter((r) => matches(r, { ...filter, [key]: undefined })).map((r) => r[key].toLowerCase()))]
@@ -495,10 +524,7 @@ export class RowsScreen {
       ${raw(reportBar(this.state, m, "", middle))}
       <div class="actions chips">
         ${raw(chips.join(""))}${raw(chips.length ? html`<button type="button" class="sm ghost" data-rowact="clear">${t("clearFilters")}</button>` : "")}
-        <span class="grow"></span
-        ><span class="small muted"
-          >${raw(fmt("rowsCountTotal", { n: formatCount(rows.length), sum: html`<b class="num">${formatMoney(total)}</b>` }))}</span
-        >
+        <span class="grow"></span>${raw(classTotalsLine(rows, snapshotMonth(m, p) ?? p.to))}
       </div>
       ${raw(this.bulkLeftNote())}
       <section class="card flush">

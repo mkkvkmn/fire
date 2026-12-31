@@ -10,9 +10,10 @@ import { RowsScreen } from "./screens/reports/rows";
 import { OverviewScreen } from "./screens/reports/overview";
 import { SettingsScreen } from "./screens/settingsScreen";
 import { WelcomeScreen } from "./screens/welcome";
-import { CHART_WIDTH, chartWidth, installChartTooltips, redrawOnResize } from "./ui/charts";
+import { CHART_WIDTH, chartWidth, installChartLegends, installChartTooltips, redrawOnResize } from "./ui/charts";
 import { html } from "./ui/html";
-import { sampleBanner, sidebar, type Route, type ShellContext } from "./ui/shell";
+import { otherTabBanner, sampleBanner, sidebar, type Route, type ShellContext } from "./ui/shell";
+import { watchOtherTab } from "./storage/otherTab";
 import { getLang, setLang, t, type Lang } from "./ui/texts";
 import { showToast } from "./ui/toast";
 import { trapDrawerFocus } from "./ui/drawer";
@@ -187,6 +188,15 @@ function renderOverview(): void {
   chartsAt = chartWidth(CHART_WIDTH);
   overview.render();
 }
+installChartLegends(app, renderOverview);
+
+/** True while a tab that was opened before this one has the app open (watchOtherTab). */
+let otherTabOpen = false;
+
+/** The banners over every screen of an open project. Drawn alone when another tab opens or closes: a form on the page keeps its input. */
+function drawBanner(): void {
+  banner.innerHTML = (otherTabOpen ? otherTabBanner() : "") + (session.state.sample ? sampleBanner(flow.guided) : "");
+}
 
 function render(): void {
   const { route, step, rest } = parseHash();
@@ -208,7 +218,7 @@ function render(): void {
       settingsTab: settingsScreen.currentTab,
     };
     side.innerHTML = sidebar(ctx);
-    banner.innerHTML = s.sample ? sampleBanner(flow.guided) : "";
+    drawBanner();
     status.innerHTML = s.error
       ? html`<div class="note err">${t("errorPrefix")}: ${s.error}</div>`
       : s.busy
@@ -246,6 +256,11 @@ let lastProject: unknown = null;
 let restoring = true;
 let lastRevision = -1;
 let riskShown = false;
+watchOtherTab((open) => {
+  otherTabOpen = open;
+  drawBanner();
+});
+
 session.subscribe((s) => {
   if (s.storageAtRisk && !riskShown) {
     riskShown = true;

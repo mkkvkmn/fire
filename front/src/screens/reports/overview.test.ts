@@ -7,7 +7,17 @@ import type { ReportState } from "../../app/reportState";
 import type { LedgerRow } from "../../engine/types";
 import { runSample } from "../../engine/testing/sampleData";
 import type { FireSettings } from "../../storage/project";
-import { debtChange, debtDelta, deltaHtml, fireWithDefaults, flowValues, OverviewScreen, pctChange, SMALL_BASE } from "./overview";
+import {
+  debtChange,
+  debtDelta,
+  deltaHtml,
+  fireWithDefaults,
+  flowValues,
+  OverviewScreen,
+  pctChange,
+  SMALL_BASE,
+  uncategorisedNote,
+} from "./overview";
 import { setLang } from "../../ui/texts";
 
 setLang("en");
@@ -184,6 +194,7 @@ describe("the Spending table with a category open", () => {
       period: () => year,
       targetModel: () => null,
       owners: () => [],
+      session: { state: { project: null } },
     };
     const screen = new OverviewScreen(root as unknown as HTMLElement, state as unknown as ReportState);
     (screen as unknown as { open: Set<string> }).open.add("menot/ruoka");
@@ -257,6 +268,7 @@ describe("the earlier series in the Varallisuus chart", () => {
       period: () => custom,
       targetModel: () => null,
       owners: () => [],
+      session: { state: { project: null } },
     };
     new OverviewScreen(root as unknown as HTMLElement, state as unknown as ReportState).render();
     return root.innerHTML;
@@ -287,5 +299,45 @@ describe("the earlier series in the Varallisuus chart", () => {
     expect(two).toContain(", 2 years earlier");
     expect(two).not.toContain("a year earlier");
     expect(page({ from: "2023-01", to: "2023-12" }, tab)).toContain("a year earlier");
+  });
+});
+
+describe("rows with no category on the Dashboard", () => {
+  const row = (txId: string, month: string, cls: string, amount: number, owner = "a") =>
+    ({ rowId: `${txId}-${owner}`, txId, month, class: cls, amount, owner, rowType: "Actual" }) as LedgerRow;
+  const year = { from: "2024-01", to: "2024-12" };
+
+  it("are counted as transactions with their sum, with a link to where they get a category", () => {
+    // t1 is shared by two members: one transaction
+    const m = new Model([
+      row("t1", "2024-03", "", -10),
+      row("t1", "2024-03", "", -10, "b"),
+      row("t2", "2024-04", "", -5),
+      row("t3", "2024-04", "menot", -7),
+    ]);
+    const note = uncategorisedNote(m, year, "");
+    expect(note).toContain("2 rows");
+    expect(note).toContain("25");
+    expect(note).toContain('href="#/import/classify"');
+  });
+
+  it("keep the link while one of them is in an open month", () => {
+    const m = new Model([row("t1", "2024-03", "", -10), row("t2", "2024-04", "", -5)]);
+    expect(uncategorisedNote(m, year, "2024-03")).toContain('href="#/import/classify"');
+    expect(uncategorisedNote(m, year, "2024-03")).not.toContain("locked");
+  });
+
+  it("are a line with the reason and no link when all are in locked months", () => {
+    const note = uncategorisedNote(new Model([row("t1", "2024-03", "", -10)]), year, "2024-03");
+    expect(note).toContain("1 row");
+    expect(note).toContain("Its month is locked.");
+    expect(note).not.toContain("<a ");
+    const two = new Model([row("t1", "2024-02", "", -10), row("t2", "2024-03", "", -5)]);
+    expect(uncategorisedNote(two, year, "2024-03")).toContain("Their months are locked.");
+  });
+
+  it("give no line when the period has none", () => {
+    const m = new Model([row("t1", "2023-03", "", -10), row("t3", "2024-04", "menot", -7)]);
+    expect(uncategorisedNote(m, year, "")).toBe("");
   });
 });

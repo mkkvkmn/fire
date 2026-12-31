@@ -745,3 +745,20 @@ describe("profile editor", () => {
     expect(plural(2, "filesUnreadableOne", "filesUnreadable")).toMatch(/^2 tiedostoa ei/);
   });
 });
+
+describe("a file whose dates read both as day-month and as month-day", () => {
+  const file = (dates: string[]) => new TextEncoder().encode(["Date;Amount;Payee", ...dates.map((d) => `${d};-1,00;Shop`)].join("\r\n"));
+  const page = (dates: string[]) => new ProfileEditor(project, "bank.csv", file(dates), "").twoWayDates();
+
+  it("says which way they are read, with the file's first date", () => {
+    setLang("en");
+    expect(page(["03/04/2026", "12/05/2026"])).toContain(
+      "The dates can be read in two ways. Read day first: 03/04/2026 is 3 April 2026. Change the setting if needed.",
+    );
+  });
+
+  it("says nothing when one date reads one way only", () => {
+    setLang("en");
+    expect(page(["03/04/2026", "13/05/2026"])).toBe("");
+  });
+});

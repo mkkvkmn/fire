@@ -23,17 +23,18 @@ import {
 } from "../../analytics/measures";
 import { addMonths, monthsBack, monthsBetween, shiftPeriod, type Period } from "../../analytics/period";
 import type { ReportState } from "../../app/reportState";
+import { isLocked } from "../../engine/lock";
 import type { FireSettings } from "../../storage/project";
 import { CHART_WIDTH, renderChart, type Series } from "../../ui/charts";
-import { formatInput, formatNumber } from "../../ui/format";
+import { formatCount, formatInput, formatNumber } from "../../ui/format";
 import { bindCombos, combo } from "../../ui/combo";
 import { html, option, raw } from "../../ui/html";
 import { parseNumber } from "../../ui/numberField";
 import { icon, type IconName } from "../../ui/icons";
 import { PeriodPicker, periodName } from "../../ui/periodPicker";
 import { bindTabKeys, showSelectedTabs, tabButton } from "../../ui/tabs";
-import { fmt, t, type TextKey } from "../../ui/texts";
-import { bindFilterBar, eur, num, pct, periodLabel, reportBar } from "./common";
+import { fmt, plural, t, type TextKey } from "../../ui/texts";
+import { bindFilterBar, eur, mmyyyy, num, pct, periodLabel, reportBar } from "./common";
 import { pickGoal, pickedGoals } from "./goalPick";
 
 type Main = "flows" | "wealth" | "fire";
@@ -112,9 +113,6 @@ function legacyFire(): Partial<FireForm> | null {
     return null;
   }
 }
-
-/** `2024-12` as `12/2024`. */
-const mmyyyy = (m: string) => `${m.slice(5, 7)}/${m.slice(0, 4)}`;
 
 /**
  * What the Tulot, Menot and Osingot chart draws per column: the measure, and its 12-month average at
@@ -224,6 +222,29 @@ function rowChip(pick: { label: string } | null): string {
   </button>`;
 }
 
+/**
+ * Rows with no class are in no figure of the Dashboard, so a missing rule would make spending and the
+ * savings rate look complete. The line counts transactions (a shared row is one), for the chosen
+ * period and member; "" when there are none. The button leads to Luokittelu, which leaves out locked
+ * months (reviewData in project/service.ts): with nothing but locked rows there is no button, and
+ * the line says why.
+ */
+export function uncategorisedNote(m: Model, p: Period, lockedThrough: string): string {
+  const rows = m.rowsIn(p).filter((r) => r.class === "");
+  if (rows.length === 0) return "";
+  const n = new Set(rows.map((r) => r.txId)).size;
+  const sum = eur(rows.reduce((s, r) => s + r.amount, 0));
+  const open = rows.some((r) => !isLocked(r.month, lockedThrough));
+  return html`<div class="note warn todo">
+    ${raw(icon("alert"))}
+    <div class="grow">
+      ${plural(n, "uncategorisedNoteOne", "uncategorisedNote", { n: formatCount(n), sum })}
+      ${open ? "" : plural(n, "uncategorisedLockedOne", "uncategorisedLocked")}
+    </div>
+    ${raw(open ? html`<a class="btn sm" href="#/import/classify">${t("categorise")}</a>` : "")}
+  </div>`;
+}
+
 export class OverviewScreen {
   private readonly stored = loadView();
   private main: Main = this.stored.main ?? "flows";
@@ -323,6 +344,7 @@ export class OverviewScreen {
         <div class="filters"><button type="button" data-o="pdf" title="${t("pdfHelp")}">${raw(icon("download"))}PDF</button></div>
       </div>
       ${raw(reportBar(this.state, m, vsSel))}
+      ${raw(uncategorisedNote(m, p, this.state.session.state.project?.getSettings().lockedThrough ?? ""))}
       <h2 class="section-title">${t("summaryTitle")}</h2>
       <div class="group">${raw(this.cards(m, p))}${raw(this.yearTable(m))}</div>
       <h2 class="section-title">${t("analysisTitle")}</h2>
@@ -883,7 +905,7 @@ export class OverviewScreen {
         series: [
           { name: t("sijoitukset"), role: "sij", kind: "bar", stack: "varat", values: inv },
           { name: t("muutVarat"), role: "inv", kind: "bar", stack: "varat", values: other },
-          { name: t("velat"), role: "menot", kind: "bar", values: val({ class: "velat" }) },
+          { name: t("velat"), role: "velat", kind: "bar", values: val({ class: "velat" }) },
           {
             name: t("nettovarallisuus"),
             role: "net",
@@ -909,13 +931,13 @@ export class OverviewScreen {
       // the whole class, or only the line picked in the table
       const one = bp ? { class: cls, ...bp.filter } : { class: cls };
       const series: Series[] = bp
-        ? [{ name: bp.label, role: cls === "varat" ? "inv" : "menot", kind: "bar", values: val(one) }]
+        ? [{ name: bp.label, role: cls === "varat" ? "inv" : "velat", kind: "bar", values: val(one) }]
         : cls === "varat"
           ? [
               { name: t("sijoitukset"), role: "sij", kind: "bar", stack: "varat", values: inv },
               { name: t("muutVarat"), role: "inv", kind: "bar", stack: "varat", values: other },
             ]
-          : [{ name: t(cls), role: "menot", kind: "bar", values: val({ class: cls }) }];
+          : [{ name: t(cls), role: "velat", kind: "bar", values: val({ class: cls }) }];
       if (before)
         series.push({
           name: this.earlierText("seriesYearAgo", "seriesYearsEarlier", { name: bp ? bp.label : t(cls) }),

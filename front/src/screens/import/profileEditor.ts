@@ -4,7 +4,8 @@
 // by itself only when rows cannot be read. Who owns an account is chosen in Tarkistukset (new
 // accounts) and Asetukset › Tilit, not here.
 import { isSlowPattern } from "../../engine/categorize";
-import { DATE_FORMATS, guessAmounts, guessProfile, patternFromFileName } from "../../engine/guess";
+import { parseDate } from "../../engine/dates";
+import { DATE_FORMATS, guessAmounts, guessProfile, patternFromFileName, readsBothWays } from "../../engine/guess";
 import { PRESETS } from "../../engine/presets";
 import { PREPROCESSORS } from "../../engine/preprocessors";
 import { PRE_WHAT } from "../../ui/preprocessors";
@@ -19,7 +20,7 @@ import { formatDate, formatMoney, formatPercent } from "../../ui/format";
 import { html, option, raw } from "../../ui/html";
 import { icon } from "../../ui/icons";
 import { rowCutWarning } from "../../ui/rowCut";
-import { fmt, plural, t } from "../../ui/texts";
+import { fmt, locale, plural, t } from "../../ui/texts";
 import { infoPop } from "../settings/parts";
 import { draftProfile } from "./draftProfile";
 import { drawer } from "../../ui/drawer";
@@ -879,13 +880,34 @@ export class ProfileEditor {
       <span class="reading-icon">${raw(icon(ok ? "check" : "alert"))}</span>
       <div class="reading-text">
         <b>${t("formatTitle")}</b>
-        <span class="small muted">${summary}</span>
+        <span class="small muted">${summary}</span>${raw(this.twoWayDates())}
       </div>
       <div class="reading-actions">
         <button type="button" class="sm" data-imp="guess" title="${t("guessHint")}">${raw(icon("wand"))}${t("guessFromFile")}</button>
         <button type="button" class="sm" data-imp="readingOpen" title="${t("readingChange")}">${raw(icon("pencil"))}${t("edit")}</button>
       </div>
     </div>`;
+  }
+
+  /**
+   * The line that says which way the dates are read, while both ways fit every row of the file: the
+   * guess takes day first, and nothing else on the page points at it. "" when one way fits.
+   */
+  twoWayDates(): string {
+    const d = this.draft;
+    const at = this.table?.headers.indexOf(d.columns.date) ?? -1;
+    if (!this.table || at < 0) return "";
+    const example = readsBothWays(
+      this.table.rows.map((r) => r[at] ?? ""),
+      d.dateFormats,
+    );
+    const iso = example === null ? null : parseDate(example, d.dateFormats);
+    if (example === null || iso === null) return "";
+    const date = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(
+      new Date(`${iso}T00:00:00Z`),
+    );
+    const key = d.dateFormats.indexOf("%d") < d.dateFormats.indexOf("%m") ? "datesTwoWaysDay" : "datesTwoWaysMonth";
+    return html`<span class="small warn-text">${fmt(key, { raw: example, date })}</span>`;
   }
 
   /**

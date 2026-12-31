@@ -24,8 +24,13 @@ export function classTag(cls: string): string {
   return html`<span class="cls cls-${c}" title="${c}">${classTagLabel(c)}</span>`;
 }
 
+/** The tag of a row with no class, in the colour of something to do. */
+export function uncategorisedTag(): string {
+  return html`<span class="pill warn">${t("uncategorised")}</span>`;
+}
+
 export function classification(cls: string, category: string, subCategory: string): string {
-  if (!cls) return html`<span class="pill warn">${t("uncategorised")}</span>`;
+  if (!cls) return uncategorisedTag();
   return html`<div class="classif">
     ${raw(classTag(cls))}
     <div class="cat"><span>${category || t("unnamed")}</span>${raw(subCategory ? html`<small>${subCategory}</small>` : "")}</div>

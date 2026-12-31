@@ -175,6 +175,19 @@ function cellText(cell: XLSX.CellObject | undefined, dateShift: number): string 
   return String(cell.v);
 }
 
+/** The file name endings fire reads as a table; the file picker offers the same ones. */
+export const TABLE_FILE_ENDINGS: readonly string[] = ["csv", "txt", "tsv", "xlsx", "xls", "xlsm"];
+
+/**
+ * False for a file name whose ending says it is not a table (a picture, a PDF). A name with no
+ * ending is tried as CSV: banks export such files too. An ending of digits only is the end of a
+ * date ("tiliote 1.1.2026-31.12.2026"), not an ending.
+ */
+export function isTableFileName(fileName: string): boolean {
+  const ending = /\.([^./\\]+)$/.exec(fileName)?.[1];
+  return ending === undefined || /^\d+$/.test(ending) || TABLE_FILE_ENDINGS.includes(ending.toLowerCase());
+}
+
 export function isXlsxName(fileName: string): boolean {
   return /\.(xlsx|xlsm|xls)$/i.test(fileName);
 }

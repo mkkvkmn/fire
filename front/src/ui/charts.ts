@@ -6,7 +6,7 @@ import { formatNumber } from "./format";
 import { html, raw } from "./html";
 import { t } from "./texts";
 
-type SeriesRole = "tulot" | "menot" | "net" | "inv" | "sij" | "vrt" | "kassa" | "osingot" | "target" | "forecast";
+type SeriesRole = "tulot" | "menot" | "velat" | "net" | "inv" | "sij" | "vrt" | "kassa" | "osingot" | "target" | "forecast";
 
 export interface Series {
   name: string;
@@ -118,9 +118,26 @@ function barPath(x: number, y0: number, w: number, y1: number): string {
 
 const finite = (v: number | null | undefined): v is number => v !== null && v !== undefined && Number.isFinite(v);
 
-export function renderChart(spec: ChartSpec): string {
-  const n = spec.categories.length;
+/**
+ * The series a click on the legend switched off, by chart title. Kept only in memory: every series
+ * is on again after a reload. The scale follows the series that are on, so one large series can be
+ * taken out of the way of the others.
+ */
+const switchedOff = new Map<string, Set<string>>();
+
+/** Switches a series of a chart on or off (a click on its legend item). */
+export function toggleSeries(chart: string, series: string): void {
+  const off = switchedOff.get(chart) ?? new Set<string>();
+  if (!off.delete(series)) off.add(series);
+  switchedOff.set(chart, off);
+}
+
+export function renderChart(full: ChartSpec): string {
+  const n = full.categories.length;
   if (n === 0) return html`<p class="muted">${t("noData")}</p>`;
+  const off = switchedOff.get(full.title);
+  // the legend and the table list every series; the drawing has the ones that are on
+  const spec = off?.size ? { ...full, series: full.series.filter((s) => !off.has(s.name)) } : full;
   const W = chartWidth(spec.width ?? 720);
   const H = spec.height ?? 260;
   const right = spec.series.find((s) => s.axis === "right");
@@ -305,12 +322,21 @@ export function renderChart(spec: ChartSpec): string {
     .join("");
   const baseline = html`<line class="baseline" x1="${pad.l}" x2="${W - pad.r}" y1="${y(0)}" y2="${y(0)}"></line>`;
   const legend =
-    spec.series.length > 1
+    full.series.length > 1
       ? html`<div class="legend">
           ${raw(
-            spec.series
+            full.series
               .map(
-                (s) => html`<span><i class="${s.kind === "line" ? "line" : ""} ${s.dash ? "dash" : ""} s-${s.role}"></i>${s.name}</span>`,
+                (s) =>
+                  html`<button
+                    type="button"
+                    data-legend="${s.name}"
+                    data-legend-chart="${full.title}"
+                    aria-pressed="${String(!off?.has(s.name))}"
+                    title="${t("legendToggle")}"
+                  >
+                    <i class="${s.kind === "line" ? "line" : ""} ${s.dash ? "dash" : ""} s-${s.role}"></i>${s.name}
+                  </button>`,
               )
               .join(""),
           )}
@@ -323,7 +349,7 @@ export function renderChart(spec: ChartSpec): string {
         <thead>
           <tr>
             <th></th>
-            ${raw(spec.series.map((s) => html`<th class="num">${s.name}</th>`).join(""))}
+            ${raw(full.series.map((s) => html`<th class="num">${s.name}</th>`).join(""))}
           </tr>
         </thead>
         <tbody>
@@ -334,7 +360,7 @@ export function renderChart(spec: ChartSpec): string {
                   html`<tr>
                     <td>${c}</td>
                     ${raw(
-                      spec.series
+                      full.series
                         .map((s) => {
                           const v = s.values[i];
                           return html`<td class="num">${finite(v) ? (s.axis === "right" ? fmtRight(v) : spec.format(v)) : ""}</td>`;
@@ -377,4 +403,21 @@ export function installChartTooltips(root: HTMLElement): void {
     else tip.hidden = true;
   });
   root.addEventListener("pointerleave", () => (tip.hidden = true));
+}
+
+/**
+ * A click on a legend item switches its series off or on and draws the charts again; the focus
+ * stays on the item, for the keyboard. Call once.
+ */
+export function installChartLegends(root: HTMLElement, redraw: () => void): void {
+  root.addEventListener("click", (e) => {
+    const item = (e.target as Element).closest?.<HTMLElement>("[data-legend]");
+    if (!item) return;
+    const { legend, legendChart } = item.dataset;
+    toggleSeries(legendChart!, legend!);
+    redraw();
+    [...root.querySelectorAll<HTMLElement>("[data-legend]")]
+      .find((b) => b.dataset.legend === legend && b.dataset.legendChart === legendChart)
+      ?.focus();
+  });
 }

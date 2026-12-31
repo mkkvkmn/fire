@@ -6,6 +6,9 @@ import { formatMoney, formatPercent } from "../../ui/format";
 import { html, option, raw } from "../../ui/html";
 import { t } from "../../ui/texts";
 
+/** A month ("2026-11") as "11/2026". */
+export const mmyyyy = (m: string) => `${m.slice(5, 7)}/${m.slice(0, 4)}`;
+
 /** Whole euros as the reports show them; empty for no value. */
 export function eur(v: number | null, change = false): string {
   return v === null ? "" : formatMoney(v, { digits: 0, change });
@@ -15,10 +18,9 @@ export function pct(v: number | null, digits = 0, change = false): string {
   return v === null ? "" : formatPercent(v, { digits, change });
 }
 
-/** Period as text, `1.2024 - 12.2024`. */
+/** Period as text, `01/2024 - 12/2024`: a month is written one way on every page. */
 export function periodLabel(p: Period): string {
-  const f = (m: string) => `${Number(m.slice(5, 7))}.${m.slice(0, 4)}`;
-  return p.from === p.to ? f(p.from) : `${f(p.from)} - ${f(p.to)}`;
+  return p.from === p.to ? mmyyyy(p.from) : `${mmyyyy(p.from)} - ${mmyyyy(p.to)}`;
 }
 
 function drillAttr(d: Drill): string {

@@ -202,3 +202,18 @@ describe("staging", () => {
     expect(p.getLedger().map((r) => r.description)).toEqual(["Prisma"]);
   });
 });
+
+describe("a staged file with rows in another currency", () => {
+  it("counts them per currency, and imports them as before", () => {
+    const p = project();
+    const s = new Staging();
+    s.add(p, [
+      {
+        name: "bank_usd.csv",
+        bytes: enc(["Päivä;Summa;Saaja;Viesti;Valuutta", "1.2.2024;-5,00;Prisma;ruoka;EUR", "3.2.2024;-9,00;Shop;;USD"]),
+      },
+    ]);
+    expect(s.files[0]!.foreign).toEqual([{ currency: "USD", rows: 1 }]);
+    expect(s.commit(p)).toMatchObject({ files: 1, rows: 2 });
+  });
+});

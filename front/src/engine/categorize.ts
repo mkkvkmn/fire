@@ -101,6 +101,8 @@ function words(text: string): string {
  */
 interface TextForms {
   text: string;
+  /** The text with each letter as one character: a file made on a Mac writes "ä" as "a" and a mark. */
+  nfc: string;
   lower: string;
   words: string;
   /** Has a letter outside the Latin alphabets, where a pattern and lower case can fold case differently. */
@@ -110,7 +112,8 @@ const recent: (TextForms | undefined)[] = [undefined, undefined, undefined, unde
 let oldest = 0;
 function formsOf(text: string): TextForms {
   for (const f of recent) if (f !== undefined && f.text === text) return f;
-  const f = { text, lower: text.toLowerCase(), words: words(text), exotic: /[\u0250-\uffff]/.test(text) };
+  const nfc = text.normalize("NFC");
+  const f = { text, nfc, lower: nfc.toLowerCase(), words: words(nfc), exotic: /[\u0250-\uffff]/.test(nfc) };
   recent[oldest] = f;
   oldest = (oldest + 1) % recent.length;
   return f;
@@ -124,7 +127,8 @@ function formsOf(text: string): TextForms {
  * words: without those signs it would match what the pattern leaves out ("Kalevala", "Lidl").
  */
 function compilePattern(rule: Rule, field: "account" | "description" | "info"): RulePattern | null {
-  const p = rule[field];
+  // both sides as one form: the rule may be typed on one system and the file made on another
+  const p = rule[field].normalize("NFC");
   if (isMatchAll(p)) return null;
   const plain = p.toLowerCase();
   // "" for a pattern's signs, and for text with no letter or digit: no word match
@@ -143,14 +147,14 @@ function compilePattern(rule: Rule, field: "account" | "description" | "info"): 
     return {
       test: (text) => {
         const row = formsOf(text);
-        return row.words.includes(asWords) || (row.exotic && literal.test(text));
+        return row.words.includes(asWords) || (row.exotic && literal.test(row.nfc));
       },
     };
   }
   return {
     test: (text) => {
-      if (pattern !== null && pattern.test(text)) return true;
       const row = formsOf(text);
+      if (pattern !== null && pattern.test(row.nfc)) return true;
       return row.lower.includes(plain) || (asWords !== "" && row.words.includes(asWords));
     },
   };

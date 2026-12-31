@@ -48,6 +48,9 @@
   /* chart marks, validated on #13151e (dataviz validator: tulot/menot deutan dE 8.4) */
   --c-tulot: #2a9f78;
   --c-menot: #d9503a;
+  /* debts: their own hue, so a debt is not read as spending (red) or as something to do (yellow) */
+  --velat: #ec8fb6;
+  --c-velat: #c8527f;
   --c-net: #8b7cf6;
   --c-inv: #b4a8fb;
   --c-sij: #7155e9;
@@ -676,6 +679,16 @@ label.field small {
   background: var(--surface-2);
 }
 
+/* a note with its action: the text takes the room, the button sits at the right edge, as in the sample banner */
+.note > .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.note:has(> .btn) {
+  align-items: center;
+}
+
 .note.warn {
   background: var(--warn-soft);
   border-color: transparent;
@@ -843,6 +856,31 @@ td input[type="radio"] {
   font-size: var(--fs-sm);
   color: var(--muted);
   margin-top: 10px;
+}
+
+/* a legend item is a switch for its series: plain text with its mark, and struck through when off */
+.legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.legend button:hover {
+  color: var(--fg);
+}
+
+.legend button[aria-pressed="false"] {
+  text-decoration: line-through;
+}
+
+.legend button[aria-pressed="false"] i {
+  opacity: 0.35;
 }
 
 .legend i {
@@ -3522,6 +3560,10 @@ figure.chart figcaption {
   --c: var(--c-menot);
 }
 
+.s-velat {
+  --c: var(--c-velat);
+}
+
 .s-net,
 .s-kassa {
   --c: var(--c-net);
@@ -3637,6 +3679,26 @@ button.link {
   margin: -8px 0 14px;
   align-items: center;
   min-height: 28px;
+}
+
+/* the row count and one total per class of the shown rows, in the row of the filter chips */
+.class-totals {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px 16px;
+}
+
+.class-totals > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.class-totals b {
+  color: var(--fg);
 }
 
 .pill.chip {
@@ -3824,6 +3886,8 @@ select.invalid {
     --neg: #c2412f;
     --c-tulot: #0f7a4a;
     --c-menot: #e0614f;
+    --velat: #a8326a;
+    --c-velat: #c8527f;
     --c-net: #5b3fd6;
     --c-inv: #a891f5;
     --c-sij: #3d2a9e;
@@ -3948,7 +4012,7 @@ select.invalid {
 }
 
 .cls-velat {
-  --c: var(--warn);
+  --c: var(--velat);
 }
 
 .report-bar .filters.second {

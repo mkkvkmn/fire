@@ -15,6 +15,8 @@ import {
 import type { Session } from "../../app/session";
 import { amountMatchOf, type Categorizable } from "../../engine/categorize";
 import type { AmountMatch, Fix, FixPart, LedgerRow, Rule, SourceRow } from "../../engine/types";
+import type { ForeignCurrency } from "../../engine/currency";
+import { isTableFileName, TABLE_FILE_ENDINGS } from "../../engine/tables";
 import type { RuleOrigin } from "../settingsScreen";
 import { acceptLate, decideDuplicates, deleteFix, dropInvalid, ignoreLate, members, newerRow, updateProfile } from "../../project/service";
 import type { Project } from "../../storage/project";
@@ -38,9 +40,17 @@ import { showToast } from "../../ui/toast";
 import { keepTableRoles } from "../../ui/tableRoles";
 import { countOpenFiles, fileProblemText, ProfileEditor, type Role } from "./profileEditor";
 
-const ACCEPT = ".csv,.txt,.tsv,.xlsx,.xls,.xlsm";
+const ACCEPT = TABLE_FILE_ENDINGS.map((e) => `.${e}`).join(",");
 /** Rows (staged rows, groups) a table draws at first and adds per "Show more". */
 const PAGE = 50;
+
+/** The line under a file's name when a currency column marks rows as another currency than the euro; "" when none. */
+function foreignCurrencyWarning(foreign: readonly ForeignCurrency[]): string {
+  if (foreign.length === 0) return "";
+  const n = foreign.reduce((s, f) => s + f.rows, 0);
+  const list = foreign.map((f) => f.currency).join(", ");
+  return html`<div class="small warn-text">${plural(n, "foreignCurrencyOne", "foreignCurrency", { n: formatCount(n), list })}</div>`;
+}
 
 /** "5 riviä 2 ryhmässä", with the singular of each word for a count of one. */
 function rowsInGroups(rows: number, groups: number): string {
@@ -275,7 +285,7 @@ export class ImportScreen {
         return html`<tr class="${needs ? "needs" : ""}" data-find="${find(f.name, f.profileId)}" data-rank="-1">
           <td class="f-name">
             <span class="mono">${f.name}</span
-            >${raw(extra.length ? html`<div class="small muted">${extra.join(" · ")}</div>` : "")}${raw(problem ? html`<div class="small bad-text">${problem}</div>` : "")}${raw(rowCutWarning(f.cut))}
+            >${raw(extra.length ? html`<div class="small muted">${extra.join(" · ")}</div>` : "")}${raw(problem ? html`<div class="small bad-text">${problem}</div>` : "")}${raw(rowCutWarning(f.cut))}${raw(foreignCurrencyWarning(f.foreign))}
           </td>
           <td class="f-profile ${f.profileId ? "" : "muted"}">
             ${f.profileId ? (profiles.get(f.profileId) ?? f.profileId) : t("notRecognised")}
@@ -408,6 +418,10 @@ export class ImportScreen {
   }
 
   private async addFiles(files: File[]): Promise<void> {
+    // a picture or a PDF never reaches the list: there it could only be removed again
+    const refused = files.filter((f) => !isTableFileName(f.name)).map((f) => f.name);
+    if (refused.length > 0) showToast(refused.join(", "), t("fileTypeNotSupported"), undefined, "warn");
+    files = files.filter((f) => isTableFileName(f.name));
     if (files.length === 0) return;
     const loaded = await Promise.all(files.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })));
     this.flow.staging.add(this.project, loaded);

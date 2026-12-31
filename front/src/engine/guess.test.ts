@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { amountMatchOf, categorizeRow, compileRules, escapeRegex, ruleFromRow } from "./categorize";
 import { decisionKey, findDuplicateGroups } from "./duplicates";
-import { guessDateFormat, guessDecimal, guessProfile, patternFromFileName } from "./guess";
+import { guessDateFormat, guessDecimal, guessProfile, patternFromFileName, readsBothWays } from "./guess";
 import { PRESETS } from "./presets";
 import { matchProfile } from "./profiles";
 import { readSourceRows, readTable } from "./read";
@@ -199,5 +199,47 @@ describe("duplicate groups", () => {
     const rows = [row("a-1", "a"), row("b-1", "b"), row("e-1", "e", "Prisma", "new.csv")];
     expect(findDuplicateGroups(rows)).toHaveLength(1);
     expect(findDuplicateGroups(rows, new Set([decisionKey("a-1", "e-1"), decisionKey("b-1", "e-1")]))).toEqual([]);
+  });
+});
+
+describe("dates that read both as day-month and as month-day", () => {
+  it("are named by their first value when no day is over 12", () => {
+    expect(readsBothWays(["03/04/2026", "", "12/05/2026"], "%d/%m/%Y")).toBe("03/04/2026");
+    expect(readsBothWays(["03/04/2026"], "%m/%d/%Y")).toBe("03/04/2026");
+  });
+
+  it("are named although one value is no date, by the first date that the two ways read differently", () => {
+    expect(readsBothWays(["05/05/2026", "03/04/2026", "Total"], "%d/%m/%Y")).toBe("03/04/2026");
+  });
+
+  it("are not named when every date reads the same both ways", () => {
+    expect(readsBothWays(["05/05/2026", "04/04/2026"], "%d/%m/%Y")).toBeNull();
+  });
+
+  it("are not named when one row has a day over 12, or the format has no month-first twin", () => {
+    expect(readsBothWays(["03/04/2026", "13/05/2026"], "%d/%m/%Y")).toBeNull();
+    expect(readsBothWays(["3.4.2026"], "%d.%m.%Y")).toBeNull();
+    expect(readsBothWays(["2026-04-03"], "%Y-%m-%d")).toBeNull();
+    expect(readsBothWays([], "%d/%m/%Y")).toBeNull();
+  });
+});
+
+describe("a rule with a letter that a file writes as two characters", () => {
+  const rule = {
+    ...ruleFromRow({ account: "bank", description: "K\u00e4ytt\u00f6", info: "", amount: -1 }, "1"),
+    class: "menot",
+    account: "",
+  };
+  const hit = (description: string, r = rule) =>
+    categorizeRow(compileRules([r]), { account: "bank", description, info: "", amount: -1 })?.ruleId;
+
+  it("matches the file made on a Mac (a and a mark) as the one made on Windows", () => {
+    expect(hit("K\u00c4YTT\u00d6 OY")).toBe("1");
+    expect(hit("KA\u0308YTTO\u0308 OY")).toBe("1");
+  });
+
+  it("matches the other way round, and as a pattern", () => {
+    expect(hit("K\u00e4ytt\u00f6 Oy", { ...rule, description: "Ka\u0308ytto\u0308" })).toBe("1");
+    expect(hit("Ka\u0308ytto\u0308 Oy", { ...rule, description: "^k\u00e4ytt\u00f6" })).toBe("1");
   });
 });

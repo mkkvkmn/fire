@@ -1,7 +1,7 @@
 // Chart layout: stacked bars share a slot and scale by their total; value labels show only when
 // every label fits.
 import { describe, expect, it } from "vitest";
-import { chartWidth, drawsCharts, redrawOnResize, renderChart } from "./charts";
+import { chartWidth, drawsCharts, redrawOnResize, renderChart, toggleSeries } from "./charts";
 
 const labels = (svg: string) => [...svg.matchAll(/<text class="lbl"[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
 
@@ -57,5 +57,45 @@ describe("charts", () => {
     expect(redrawOnResize("overview", otherField)).toBe(true);
     expect(redrawOnResize("overview", null)).toBe(true);
     expect(redrawOnResize("settings", null)).toBe(false);
+  });
+});
+
+describe("a series switched off in the legend", () => {
+  // a chart is told from another by its title: each test takes its own
+  const chart = (title: string) =>
+    renderChart({
+      title,
+      categories: ["a", "b"],
+      format: String,
+      series: [
+        { name: "big", role: "tulot", kind: "bar", values: [900, 800] },
+        { name: "small", role: "menot", kind: "bar", values: [5, 7] },
+      ],
+    });
+  const pressed = (svg: string, name: string) => new RegExp(`data-legend="${name}"[^>]*aria-pressed="(\\w+)"`).exec(svg)?.[1];
+  const drawing = (svg: string) => svg.slice(svg.indexOf("<svg"), svg.indexOf("</svg>"));
+
+  it("is not drawn, and the scale follows the series that are on", () => {
+    expect(labels(chart("scale"))).toEqual(["900", "800", "5", "7"]);
+    toggleSeries("scale", "big");
+    const svg = chart("scale");
+    expect(labels(svg)).toEqual(["5", "7"]);
+    expect(drawing(svg)).not.toContain("s-tulot");
+    expect(drawing(svg)).not.toContain(">900<");
+  });
+
+  it("stays in the legend and in the table, marked as off, and a second click puts it back", () => {
+    toggleSeries("legend", "big");
+    const svg = chart("legend");
+    expect([pressed(svg, "big"), pressed(svg, "small")]).toEqual(["false", "true"]);
+    expect(svg).toContain('<th class="num">big</th>');
+    toggleSeries("legend", "big");
+    expect(pressed(chart("legend"), "big")).toBe("true");
+    expect(labels(chart("legend"))).toEqual(["900", "800", "5", "7"]);
+  });
+
+  it("is off in its own chart only", () => {
+    toggleSeries("another chart", "big");
+    expect(pressed(chart("own"), "big")).toBe("true");
   });
 });

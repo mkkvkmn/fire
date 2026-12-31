@@ -156,6 +156,14 @@ export function meta(): string {
   </div>`;
 }
 
+/** For the tab that was opened second: both tabs save to one working copy. */
+export function otherTabBanner(): string {
+  return html`<div class="note warn todo" role="status">
+    ${raw(icon("alert"))}
+    <div>${t("bannerOtherTab")}</div>
+  </div>`;
+}
+
 export function sampleBanner(guided: boolean): string {
   return html`<div class="demo-banner">
     ${raw(icon("demo"))}

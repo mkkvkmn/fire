@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReportState } from "../../app/reportState";
 import type { Session } from "../../app/session";
 import type { Fix, LedgerRow } from "../../engine/types";
-import { filterRows, RowsScreen } from "./rows";
+import { classTotalsLine, filterRows, RowsScreen } from "./rows";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -97,5 +97,55 @@ describe("the filters of Tapahtumat", () => {
     screen.projectChanged();
     expect(inside.filtered()).toBe(false);
     expect(inside.selected.size).toBe(0);
+  });
+});
+
+describe("the totals over the Tapahtumat table", () => {
+  const text = (rows: LedgerRow[]) =>
+    classTotalsLine(rows, "2024-02")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  it("are one per class in the order of the class filter, rows with no class last", () => {
+    const rows = [
+      row("a", "2024-01-01", { class: "", amount: -3 }),
+      row("b", "2024-01-02", { class: "tulot", amount: 100 }),
+      row("c", "2024-01-03", { amount: -5 }),
+      row("d", "2024-01-04", { amount: -7 }),
+    ];
+    expect(text(rows)).toBe("4 riviä Menot −12,00 € Tulot 100,00 € luokittelematon −3,00 €");
+  });
+
+  it("show a balance class as the balance of the month given, with the month", () => {
+    const rows = [row("a", "2024-01-31", { class: "varat", amount: 250 }), row("b", "2024-02-29", { class: "varat", amount: 300 })];
+    expect(text(rows)).toBe("2 riviä Varat 300,00 € 02/2024");
+  });
+
+  it("have no balance for an account whose balances end before the month", () => {
+    const rows = [
+      row("a", "2024-01-31", { account: "old", class: "varat", amount: 250 }),
+      row("b", "2024-02-29", { account: "new", class: "varat", amount: 300 }),
+    ];
+    expect(text(rows.filter((r) => r.account === "old"))).toBe("1 rivi");
+  });
+
+  it("count one row as one", () => {
+    expect(text([row("a", "2024-01-01", { amount: -5 })])).toBe("1 rivi Menot −5,00 €");
+  });
+
+  it("are the row count alone with no rows", () => {
+    expect(text([])).toBe("0 riviä");
+  });
+});
+
+describe("a letter written as two characters", () => {
+  it("is found by a search that writes it as one, and the other way round", () => {
+    const pool = [
+      row("a", "2024-01-01", { description: "Ka\u0308ytto\u0308 Oy" }),
+      row("b", "2024-01-02", { description: "K\u00e4ytt\u00f6 Oy" }),
+    ];
+    expect(ids(pool, { query: "k\u00e4ytt\u00f6" })).toEqual(["b", "a"]);
+    expect(ids(pool, { query: "ka\u0308ytto\u0308" })).toEqual(["b", "a"]);
   });
 });

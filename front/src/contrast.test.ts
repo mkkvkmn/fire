@@ -34,11 +34,16 @@ describe("dark theme contrast", () => {
     for (const bg of ["--bg", "--surface", "--surface-2", "--raised"]) expect(ratio(dark[fg]!, dark[bg]!)).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("the debt tag's text is at least 4.5:1 on every surface", () => {
+    for (const bg of ["--bg", "--surface", "--surface-2", "--raised"])
+      expect(ratio(dark["--velat"]!, dark[bg]!)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("form field edges are at least 3:1 on the field fill and the surfaces", () => {
     for (const bg of ["--surface", "--surface-2", "--raised"]) expect(ratio(dark["--border-input"]!, dark[bg]!)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(["--c-vrt", "--c-sij", "--c-tulot", "--c-menot"])("chart mark %s is at least 3:1 on the card surface", (mark) => {
+  it.each(["--c-vrt", "--c-sij", "--c-tulot", "--c-menot", "--c-velat"])("chart mark %s is at least 3:1 on the card surface", (mark) => {
     expect(ratio(dark[mark]!, dark["--surface"]!)).toBeGreaterThanOrEqual(3);
   });
 });

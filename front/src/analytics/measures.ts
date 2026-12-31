@@ -128,6 +128,34 @@ const isBalance = (r: LedgerRow) => {
   const c = lc(r.class);
   return c === "varat" || c === "velat";
 };
+
+export interface ClassTotal {
+  /** The class in lower case, "" for rows with no class. */
+  class: string;
+  total: number;
+  /** For a balance class: the month whose balance the total is. Null for a class of flows. */
+  month: string | null;
+}
+
+/**
+ * One total per class of the given rows, in the order the classes first appear. Flows are summed.
+ * A balance class gives the rows' balance at `balanceMonth`, the month the Dashboard reads its
+ * balances from (snapshotMonth): month-end balances of several months do not add up to anything.
+ * A balance class with no row in that month is left out: its balance is not among these rows, and
+ * "0" above rows that show money would be false.
+ */
+export function classTotals(rows: readonly LedgerRow[], balanceMonth: string): ClassTotal[] {
+  const totals = new Map<string, ClassTotal>();
+  for (const r of rows) {
+    if (isBalance(r) && r.month !== balanceMonth) continue;
+    const cls = lc(r.class);
+    let t = totals.get(cls);
+    if (!t) totals.set(cls, (t = { class: cls, total: 0, month: isBalance(r) ? balanceMonth : null }));
+    t.total += r.amount;
+  }
+  return [...totals.values()];
+}
+
 export const INVESTMENT_CATEGORIES = ["sijoitusvarallisuus", "sijoitusvelat"];
 
 /** The month whose rows a balance in the period is read from: the last one with actual rows. */

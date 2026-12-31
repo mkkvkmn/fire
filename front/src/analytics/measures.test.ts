@@ -6,6 +6,7 @@ import type { LedgerRow } from "../engine/types";
 import { flowTree } from "./flows";
 import {
   avg12,
+  classTotals,
   kassaVuosina,
   menot,
   Model,
@@ -176,5 +177,44 @@ describe("latest month", () => {
   });
   it("is the month in progress when every row is in it", () => {
     expect(latestMonth("2026-11", "2026-11", nov15)).toBe("2026-11");
+  });
+});
+
+describe("totals per class", () => {
+  const row = (cls: string, month: string, amount: number) => ({ class: cls, month, amount }) as LedgerRow;
+
+  it("sums the flows of a class", () => {
+    const rows = [row("menot", "2024-01", -5), row("Menot", "2024-02", -7), row("tulot", "2024-01", 100), row("", "2024-01", -3)];
+    expect(classTotals(rows, "2024-02")).toEqual([
+      { class: "menot", total: -12, month: null },
+      { class: "tulot", total: 100, month: null },
+      { class: "", total: -3, month: null },
+    ]);
+  });
+
+  // the debt is paid off in January: the last month with rows is March
+  const ending = [
+    row("varat", "2024-02", 300),
+    row("varat", "2024-01", 250),
+    row("varat", "2024-02", 40),
+    row("velat", "2024-01", -90),
+    row("menot", "2024-03", -5),
+  ];
+
+  it("gives a balance class the balance of the one month given, and leaves out one with no row in it", () => {
+    expect(classTotals(ending, "2024-02")).toEqual([
+      { class: "varat", total: 340, month: "2024-02" },
+      { class: "menot", total: -5, month: null },
+    ]);
+  });
+
+  it("gives the balances that the Dashboard cards show for the period", () => {
+    // March has assets and no debt rows: the debt is paid off
+    const rows = [...ending, row("varat", "2024-03", 360)];
+    const m = new Model(rows.map((r) => ({ ...r, owner: "a", rowType: "Actual" }) as LedgerRow));
+    const month = snapshotMonth(m, { from: "2024-01", to: "2024-12" })!;
+    const totals = classTotals(m.rows, month).filter((c) => c.month !== null);
+    expect(totals.map((c) => c.class)).toEqual(["varat"]);
+    for (const c of totals) expect(c.total).toBe(balance(m, month, { class: c.class }));
   });
 });

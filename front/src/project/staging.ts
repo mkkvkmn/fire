@@ -1,6 +1,7 @@
 // A staged import: files the user dropped, read with their file profiles and previewed against the
 // project, but not written to it until commit(). Korjaukset made for staged rows wait here too, so a
 // cancelled import leaves nothing behind. No DOM.
+import { foreignCurrencies, type ForeignCurrency } from "../engine/currency";
 import { decisionKey, findPossibleDuplicates, type DuplicateCandidate } from "../engine/duplicates";
 import { storedIds } from "../engine/ids";
 import { isLocked } from "../engine/lock";
@@ -41,6 +42,8 @@ interface StagedFile {
   problems: RowProblem[];
   /** Rows kept and dropped when the file is over the row limit, null otherwise. */
   cut: { kept: number; dropped: number } | null;
+  /** New rows that a currency column marks as another currency than the euro, per currency. */
+  foreign: ForeignCurrency[];
   /** Reading error with the chosen profile, "" when the file reads. */
   error: string;
 }
@@ -58,7 +61,7 @@ export interface StagedPreview {
 
 /** What reading a file fills in, before it is read. */
 const notRead = () =>
-  ({ rows: [], already: 0, alreadyRows: [], overlap: 0, problems: [], cut: null, error: "" }) satisfies Partial<StagedFile>;
+  ({ rows: [], already: 0, alreadyRows: [], overlap: 0, problems: [], cut: null, foreign: [], error: "" }) satisfies Partial<StagedFile>;
 
 export class Staging {
   files: StagedFile[] = [];
@@ -176,6 +179,7 @@ export class Staging {
         f.already = f.alreadyRows.length;
         f.overlap = res.alreadyImported.length - f.already;
         f.problems = res.problems;
+        f.foreign = foreignCurrencies(res.rows, profile);
         storedIds(res.rows, existing);
       } catch (e) {
         f.error = e instanceof Error ? e.message : String(e);

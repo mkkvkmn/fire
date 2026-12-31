@@ -53,6 +53,20 @@ export function guessDateFormat(vals: string[]): string | null {
   return DATE_FORMATS.find((f) => share(vals, (v) => parseDate(v, f) !== null) >= 0.9) ?? null;
 }
 
+/**
+ * The first value of a date column whose day-month and month-day readings differ, when every value
+ * that either reads is read by both (no day is over 12); null otherwise. A value neither reads (a
+ * "Total" footer) says nothing. Only for a format whose twin with day and month swapped is a
+ * format banks use ("%d/%m/%Y" and "%m/%d/%Y"): a dotted date is never month first.
+ */
+export function readsBothWays(vals: readonly string[], format: string): string | null {
+  const twin = format.replace(/%([dm])/g, (_, k: string) => (k === "d" ? "%m" : "%d"));
+  if (twin === format || !DATE_FORMATS.includes(twin)) return null;
+  const dates = vals.map((v) => ({ v, a: parseDate(v, format), b: parseDate(v, twin) })).filter((d) => d.a !== null || d.b !== null);
+  if (dates.some((d) => d.a === null || d.b === null)) return null;
+  return dates.find((d) => d.a !== d.b)?.v ?? null;
+}
+
 export function guessDecimal(vals: string[]): "," | "." {
   const comma = vals.filter((v) => /\d,\d{1,2}$/.test(v.trim())).length;
   const dot = vals.filter((v) => /\d\.\d{1,2}$/.test(v.trim())).length;
